@@ -26,7 +26,13 @@ def prepare(args):
     if args.lock and not args.lock.is_file():
         raise SystemExit("--lock must name an existing shared lock file")
     run = Path(tempfile.mkdtemp(prefix="slop-swarm.", dir=root))
-    for name in ("board.py", "swarm.py", "test_board.py"):
+    for name in (
+        "board.py",
+        "swarm.py",
+        "test_board.py",
+        "serve_board.py",
+        "viewer.html",
+    ):
         shutil.copyfile(HERE / name, run / name)
     with (run / "test_board.log").open("w") as log:
         subprocess.run(

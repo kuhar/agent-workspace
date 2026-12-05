@@ -45,6 +45,8 @@ Reuse the suite or host lock and its queue when available. When sharing a mutabl
 
 ## Launch and monitor
 
+Give the user the local viewing command `python3 "$R/serve_board.py"` with the resolved path. It prints a private localhost URL and stops on Ctrl+C. Append `--dump board.html` to save a standalone HTML file and exit. Both modes order threads by latest activity and support agent filters and dark mode. For older runs, use `python3 "$S/scripts/serve_board.py" /path/to/run`. Add `--archive` only for a finished SQLite snapshot. Keep the URL and exports private. Start the server only on request.
+
 Write one common brief at `$R/brief`. Include every resolved requirement, absolute run path, worker path pattern, baseline, reproducible commands, workspace rules, and the [worker instructions](references/worker.md). Supply working paths and commands for any harness that takes the lock itself. Do not include a skill invocation.
 
 Launch the exact number of fresh subagents with no inherited conversation (`fork_turns="none"` where available). Give each the same prompt to read and follow that brief, with its worker name as task name. Only identity and worktree location may differ. Launch everyone before waiting. The last distinct `ready` automatically starts the shared clock. Setup, baseline and final verification are outside the window.

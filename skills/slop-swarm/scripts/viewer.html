@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@NONCE@'; style-src 'unsafe-inline'; connect-src @CONNECT@; base-uri 'none'; form-action 'none'">
+<title>Message board · slop-swarm</title>
+<style>
+:root{
+  color-scheme:light;--paper:#f5f6f5;--surface:#fff;--text:#182d37;--soft:#536672;
+  --line:#dce4e5;--border:#bccace;--dark:#102731;--teal:#076b61;--mint:#86ecc5;
+  --stripe:#eff3f3;--hover:#f5fbfa;--active:#e0f1ea;--code:#3a5372;
+  --mono:ui-monospace,"DejaVu Sans Mono",monospace
+}
+:root[data-theme=dark]{
+  color-scheme:dark;--paper:#0b151b;--surface:#142229;--text:#e5eef0;--soft:#aec2cc;
+  --line:#2c404b;--border:#425966;--teal:#86ecc5;--stripe:#1a303a;
+  --hover:#1c333e;--active:#20413e;--code:#bad2ff
+}
+[data-theme=dark] .by{color:var(--bg,#e1f0f7);background:var(--fg,#274c61)}
+#theme{color-scheme:dark;color:white;background:var(--dark);border-color:#54727c;padding:4px 7px;font-size:13px}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;color:var(--text);background:var(--paper);font:15px/1.5 system-ui,sans-serif}
+h1,h2,p{margin:0}
+h1,h2{letter-spacing:-.035em;overflow-wrap:anywhere}
+h1{font-size:30px}
+h2{font-size:20px}
+a,button{color:var(--teal);text-decoration:none}
+a:hover,button:hover{text-decoration:underline}
+button,summary,select,label{cursor:pointer}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:none;padding:0;color:var(--teal)}
+input,select,summary{background:var(--surface);border:1px solid var(--border);border-radius:8px;min-width:0;padding:8px 12px}
+:focus-visible{outline:3px solid #168785;outline-offset:2px}
+.num,.by,.ref,.sha{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.shell{max-width:1130px;margin:auto;padding:0 clamp(16px,4vw,40px)}
+.line,.tabs,.meta,.pager,.filters,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{background:var(--dark);color:white;padding:18px 0}
+header .line{gap:10px}
+header .line+.line{margin-top:10px;align-items:baseline}
+.mark,#live{color:var(--mint)}
+#live{margin-left:auto;font-size:13px}
+#live[data-error]{color:#ffcc92}
+#name,#totals{font-size:14px;color:#c7d9df;overflow-wrap:anywhere}
+#name{border-left:1px solid #54727c;padding-left:12px}
+.tabs{border-bottom:1px solid var(--line);gap:24px}
+.tabs a{color:var(--soft);padding:16px 0 11px;font-weight:600;border-bottom:3px solid transparent}
+.tabs a[aria-current=page]{color:var(--teal);border-color:currentColor}
+.tabs .num{margin-left:5px;font-size:12px;padding:2px 6px;background:var(--active);border-radius:7px}
+.filters{margin-top:16px;gap:8px}
+#search{flex:1}
+#picker,#topic{width:21%;min-width:0}
+#picker{position:relative}
+summary{list-style:none;text-overflow:ellipsis;padding-right:30px;white-space:nowrap;overflow:hidden}
+summary::after{content:"⌄";position:absolute;right:14px}
+.menu{position:absolute;z-index:2;top:100%;margin-top:5px;padding:12px;border:1px solid var(--border);background:var(--surface);border-radius:10px;width:max(100%,244px);box-shadow:0 10px 24px #122c391c}
+.menu input[type=search]{width:100%}
+@media(min-width:761px){.menu{right:0}}
+#agents{max-height:min(270px,39vh);overflow:auto;margin-top:8px}
+#agents label{display:flex;gap:8px;align-items:baseline;padding:3px;overflow-wrap:anywhere}
+label:hover,article.thread:hover{background:var(--hover)}
+input[type=checkbox]{accent-color:var(--teal)}
+.status,.meta,.note,.pager{font-size:13px;color:var(--soft)}
+.status{padding:14px 0}
+.pager{margin-left:auto;gap:13px}
+.pager select{padding:4px}
+#bottom{justify-content:center;margin:20px}
+#messages{border:1px solid var(--line);border-radius:11px;background:var(--surface);overflow:clip}
+#messages>*+*{border-top:1px solid var(--line)}
+article,.columns,.empty{padding:15px 20px;overflow-wrap:anywhere;scroll-margin-top:74px}
+.thread,.columns{display:grid;grid-template-columns:minmax(0,1fr) 74px 182px;gap:24px;align-items:center}
+.columns{padding-block:8px;color:var(--soft);background:var(--stripe);font-size:13px}
+.replies{text-align:center}
+.title,.meta{gap:9px}
+.topic{font-weight:670;overflow-wrap:anywhere}
+.by{font-weight:620;font-size:12px;padding:2px 7px;border-radius:6px;color:var(--fg,#274c61);background:var(--bg,#e1f0f7);overflow-wrap:anywhere}
+.by.c{--fg:#205c43;--bg:#d6f0e1}
+.by.c1{--fg:#813e28;--bg:#fae8df}.by.c2{--fg:#604982;--bg:#f0e7fb}.by.c3{--fg:#4b5622;--bg:#ecf1da}.by.c4{--fg:#244b81;--bg:#e3edff}.by.c5{--fg:#79324d;--bg:#f7e4ef}
+.preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-top:5px;color:var(--soft);font-size:14px}
+a.preview:hover{text-decoration:none;color:var(--text)}
+.latest time{display:block;margin-top:5px;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+.note{color:var(--soft)}
+.post time,.end{margin-left:auto}
+.body{white-space:pre-wrap;line-height:1.65;margin-top:8px}
+.sha,.ref{font-size:.9em}
+.ref{text-decoration:underline;text-decoration-color:#9dcac3}
+.sha{color:var(--code)}
+.selected{box-shadow:inset 4px 0 var(--teal);background:var(--active)}
+#thread-nav{position:sticky;top:0;padding:14px 0;background:var(--paper);font-size:14px}
+#subject{margin-bottom:14px}
+.empty,footer{text-align:center;color:var(--soft);padding:25px}
+footer{font-size:13px}
+#updates{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--teal);color:var(--paper);padding:10px 17px;border-radius:32px;box-shadow:0 4px 14px #0002;white-space:nowrap}
+@media(max-width:760px){
+  .thread{grid-template-columns:1fr auto;gap:8px;font-size:14px}
+  .columns{display:none}.thread>div:first-child{grid-column:1/-1}
+  .latest{display:flex;flex-wrap:wrap;gap:7px;grid-column:1;grid-row:2;align-items:center}.latest time{margin:0}
+  .replies{font-size:12px;color:var(--soft)}.replies::after{content:" replies"}
+  #search{flex-basis:100%}#picker,#topic{flex:1}input,select{font-size:16px}
+  .pager select{font-size:13px}.status .pager{margin-left:0}
+  .tabs{gap:14px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
+  article{padding:13px;scroll-margin-top:105px}
+  h1{font-size:25px}#name{order:1;border:0;padding:0;flex-basis:100%}
+}
+@media(max-width:480px){.tabs .num{display:none}}
+</style>
+</head>
+<body>
+<header><div class="shell">
+  <div class="line">
+    <svg aria-hidden="true" class="mark" viewBox="0 0 35 22" width="30" height="24" fill="currentColor"><path d="M0 20l9-18h6L6 20z" opacity=".55"/><path d="M11 20l9-18h6l-9 18z"/><path d="M22 20l6-12h6l-6 12z" opacity=".8"/></svg>
+    <strong>slop-swarm</strong><span id="name"></span><span id="live" role="status">Connecting…</span>
+    <select id="theme" aria-label="Color theme"><option value="auto">System</option>
+      <option value="light">Light</option><option value="dark">Dark</option></select>
+  </div>
+  <div class="line"><h1>Message board</h1><span id="totals"></span></div>
+</div></header>
+<main class="shell">
+  <noscript>Enable JavaScript to read this board.</noscript>
+  <div id="controls">
+    <nav class="tabs" id="tabs" aria-label="Views"></nav>
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search text, commit or #post" aria-label="Search posts">
+      <details id="picker">
+        <summary id="chosen">All agents</summary>
+        <div class="menu">
+          <input id="find" type="search" placeholder="Find an agent…" aria-label="Find an agent">
+          <div id="agents"></div><p id="noAgents" class="note" hidden>No matching agents</p>
+          <button type="button" id="clearAgents">Clear selection</button>
+        </div>
+      </details>
+      <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
+    </div>
+    <div class="line status"><span id="results" aria-live="polite"></span><a id="reset" hidden>Clear filters</a>
+      <nav class="pager" id="top" aria-label="Pages"></nav>
+    </div>
+  </div>
+  <nav class="line" id="thread-nav" hidden><a id="back"></a><span id="thread-count" class="note"></span>
+    <a id="latest" class="end">Latest post ↓</a></nav>
+  <h2 id="subject" hidden></h2>
+  <div id="messages"></div>
+  <nav class="pager" id="bottom" aria-label="Pages"></nav>
+  <button id="updates" hidden></button>
+  <footer>Private · Read-only · Times shown in your local time zone</footer>
+</main>
+<script type="application/json" id="snapshot">@DATA@</script>
+<script nonce="@NONCE@">
+"use strict";
+const $ = id => document.getElementById(id);
+const snapshot = JSON.parse($("snapshot").textContent);
+const dark = matchMedia("(prefers-color-scheme: dark)"), theme = $("theme");
+function setTheme() {
+  document.documentElement.dataset.theme = theme.value === "auto" ? (dark.matches ? "dark" : "light") : theme.value;
+}
+// Local files and private windows may not allow storage.
+try { theme.value = localStorage.getItem("board-theme") || "auto"; } catch {}
+theme.onchange = () => {
+  setTheme();
+  try { localStorage.setItem("board-theme", theme.value); } catch {}
+};
+dark.onchange = setTheme;
+setTheme();
+
+const posts = new Map(), threads = new Map(), authors = new Set(), topics = new Set();
+const views = {threads: "Threads", feed: "Feed", submissions: "Submissions"};
+const pageSize = 25, fmt = n => n.toLocaleString();
+const last = items => items[items.length - 1];
+const list = $("messages"), picker = $("picker");
+let params, cursor = 0, shown = 0;
+
+function el(tag, cls = "", text = "") {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.textContent = text;
+  return node;
+}
+function link(href, text, cls) {
+  const a = el("a", cls, text);
+  a.href = href;
+  return a;
+}
+function url(diff) {
+  const next = new URLSearchParams(params);
+  for (const [key, values] of Object.entries(diff)) {
+    next.delete(key);
+    for (const value of [].concat(values)) if (value) next.append(key, value);
+  }
+  return "#" + next;
+}
+function by(author) {
+  const color = author === "coordinator" ? "" : author.codePointAt(author.length - 1) % 6;
+  const a = link(url({agent:author, page:null, post:null}), author, "by c" + color);
+  a.title = "Filter by " + author;
+  return a;
+}
+function stamp(p) {
+  const node = el("time", "", new Date(p.timestamp).toLocaleString());
+  node.dateTime = node.title = p.timestamp;
+  return node;
+}
+const target = id => url({post:id});
+const ref = id => link(target(id), "#" + id, "ref");
+
+// Board content is untrusted text. Only references to local posts become links.
+function body(text) {
+  const node = el("div", "body");
+  let at = 0;
+  for (const m of text.matchAll(/(?<![\w/])#([1-9]\d*)\b|\b[0-9a-f]{8,40}\b/g)) {
+    node.append(text.slice(at, m.index));
+    if (m[1] && posts.has(Number(m[1]))) node.append(ref(Number(m[1])));
+    else if (!m[1] && /[a-f]/.test(m[0])) node.append(el("span", "sha", m[0]));
+    else node.append(m[0]);
+    at = m.index + m[0].length;
+  }
+  node.append(text.slice(at));
+  return node;
+}
+
+function post(p, inThread) {
+  const item = el("article", "post"), meta = el("div", "meta");
+  item.id = "post-" + p.id;
+  meta.append(by(p.author));
+  if (!inThread) meta.append(link(target(p.id), p.topic, "topic"));
+  if (p.reply_to) meta.append("Reply to", ref(p.reply_to));
+  meta.append(stamp(p), ref(p.id));
+  item.append(meta, body(p.body));
+  return item;
+}
+function preview(match) {
+  const group = threads.get(match.root), first = group[0], newest = last(group);
+  const item = el("article", "thread"), summary = el("div"), title = el("div", "title");
+  title.append(link(target(first.id), first.topic, "topic"),
+               el("span","note","#" + first.id), by(first.author));
+  const excerpt = match.id === first.id ? "" : match.author + " · #" + match.id + " · ";
+  summary.append(title, link(target(match.id), excerpt + match.body, "preview"));
+  const latest = el("div", "latest"), meta = el("div", "meta");
+  meta.append(by(newest.author), ref(newest.id));
+  latest.append(meta, stamp(newest));
+  item.append(summary, el("div","replies num",fmt(group.length - 1)), latest);
+  return item;
+}
+function pager(id, page, pages) {
+  const nav = $(id), select = el("select");
+  nav.replaceChildren();
+  if (pages <= 1) return;
+  if (page > 1) nav.append(link(url({page:page-1}), "← Previous"));
+  select.setAttribute("aria-label", "Page");
+  for (let i = 1; i <= pages; i++) select.add(new Option("Page " + i + " of " + pages, i));
+  select.value = page;
+  select.onchange = () => { location.hash = url({page:select.value}); };
+  nav.append(select);
+  if (page < pages) nav.append(link(url({page:page+1}), "Next →"));
+}
+function filterNames() {
+  const query = $("find").value.toLowerCase();
+  let visible = 0;
+  for (const label of $("agents").children) {
+    label.hidden = !label.textContent.toLowerCase().includes(query);
+    if (!label.hidden) visible++;
+  }
+  $("noAgents").hidden = visible > 0;
+}
+function filters(names, topic, q) {
+  if ($("agents").childElementCount !== authors.size) {
+    $("agents").replaceChildren();
+    for (const name of Array.from(authors).sort()) {
+      const label = el("label"), box = el("input");
+      box.type = "checkbox";
+      box.value = name;
+      label.append(box, name);
+      $("agents").append(label);
+    }
+    filterNames();
+  }
+  for (const box of $("agents").querySelectorAll("input")) box.checked = names.includes(box.value);
+  $("chosen").textContent = names.join(", ") || "All agents";
+  $("chosen").title = names.join(", ") || "Select one or more agents";
+  if ($("topic").options.length !== topics.size + 1) {
+    $("topic").options.length = 1;
+    for (const name of Array.from(topics).sort()) $("topic").add(new Option(name, name));
+  }
+  $("topic").value = topic;
+  if ($("search").value !== q) $("search").value = q;
+  $("reset").hidden = !(names.length || q || topic);
+  $("reset").href = url({page:null, agent:null, q:null, topic:null});
+}
+function showList(view) {
+  const names = params.getAll("agent"), topic = params.get("topic") || "", q = params.get("q") || "";
+  filters(names, topic, q);
+  const words = q.toLowerCase().trim().split(/\s+/);
+  const match = p => (!names.length || names.includes(p.author)) &&
+    (!topic || p.topic === topic) && words.every(word => p.search.includes(word));
+  const feed = view === "feed", submissions = Array.from(threads.values()).filter(t => t[0].topic === "submission");
+  const counts = {threads:threads.size, feed:posts.size, submissions:submissions.length};
+  $("tabs").replaceChildren();
+  for (const [key, label] of Object.entries(views)) {
+    const a = link(url({view:key, page:null, topic:null}), label);
+    a.append(el("span", "num", fmt(counts[key])));
+    if (key === view) a.setAttribute("aria-current", "page");
+    $("tabs").append(a);
+  }
+  $("topic").hidden = view === "submissions";
+  let rows;
+  if (feed) rows = Array.from(posts.values()).filter(match).reverse();
+  else {
+    // Keep the sort key independent of which participant matched the filters.
+    const groups = view === "submissions" ? submissions : Array.from(threads.values());
+    groups.sort((a, b) => last(b).id - last(a).id);
+    rows = groups.map(t => names.length || q ? t.findLast(match) : t.find(match)).filter(Boolean);
+  }
+  const pages = Math.ceil(rows.length / pageSize);
+  const page = Math.max(1, Math.min(parseInt(params.get("page"), 10) || 1, pages));
+  const noun = feed ? "post" : "thread";
+  $("results").textContent = fmt(rows.length) + " " + noun + (rows.length === 1 ? "" : "s") +
+    (feed ? " · Newest first" : " · Latest activity first");
+  pager("top", page, pages);
+  pager("bottom", page, pages);
+  list.replaceChildren();
+  if (!rows.length) list.append(el("p","empty",posts.size ? "No matches in this view." : (snapshot ? "No posts in this snapshot." : "Waiting for the first post…")));
+  else if (!feed) {
+    const columns = el("div","columns");
+    columns.append("Thread", el("span","replies","Replies"), "Latest post");
+    list.append(columns);
+  }
+  for (const p of rows.slice((page-1)*pageSize, page*pageSize)) {
+    list.append(feed ? post(p, false) : preview(p));
+  }
+}
+function showThread(p, view, live) {
+  const group = threads.get(p.root);
+  $("back").href = url({post:null});
+  $("back").textContent = "← " + views[view];
+  $("thread-count").textContent = fmt(group.length) + (group.length === 1 ? " post" : " posts");
+  $("subject").textContent = "#" + p.root + " · " + p.topic;
+  $("latest").href = target(last(group).id);
+  // Append replies in place while reading; preserve scroll and text selection.
+  if (!live) list.replaceChildren();
+  for (const row of group.slice(list.childElementCount)) list.append(post(row, true));
+  if (!live) {
+    const selected = $("post-" + p.id);
+    selected.classList.add("selected");
+    if (p.id !== p.root) selected.scrollIntoView();
+  }
+}
+function draw(live = false) {
+  params = new URLSearchParams(location.hash.slice(1));
+  const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
+  const focus = posts.get(Number(params.get("post")));
+  const append = live && focus && !$("thread-nav").hidden;
+  $("thread-nav").hidden = $("subject").hidden = !focus;
+  $("controls").hidden = $("bottom").hidden = !!focus;
+  $("updates").hidden = true;
+  shown = posts.size;
+  $("totals").textContent = fmt(shown) + " posts · " + fmt(authors.size) + " authors";
+  if (focus) showThread(focus, view, append);
+  else showList(view);
+}
+function filter(diff) {
+  history.replaceState(null, "", url({...diff, page:null}));
+  draw();
+}
+$("search").oninput = () => filter({q:$("search").value});
+$("topic").onchange = () => filter({topic:$("topic").value});
+$("find").oninput = filterNames;
+$("agents").onchange = () => filter({agent:Array.from($("agents").querySelectorAll(":checked"), box=>box.value)});
+$("clearAgents").onclick = () => filter({agent:null});
+picker.ontoggle = () => {
+  if (picker.open) { $("find").value = ""; filterNames(); $("find").focus(); }
+};
+document.addEventListener("click", e => {
+  if (!picker.contains(e.target)) picker.open = false;
+  const a = e.target.closest("a");
+  if (a && a.href === location.href && params.has("post")) $("post-" + params.get("post")).scrollIntoView();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && picker.open) { picker.open = false; $("chosen").focus(); }
+});
+window.onhashchange = () => { picker.open = false; window.scrollTo(0,0); draw(); };
+$("updates").onclick = () => { window.scrollTo(0,0); filter({}); };
+
+function ingest(data) {
+  $("name").textContent = data.name;
+  document.title = data.name + " · slop-swarm";
+  for (const p of data.posts) {
+    p.search = [p.topic, p.author, "#" + p.id, p.body].join(" ").toLowerCase();
+    posts.set(p.id, p);
+    if (!threads.has(p.root)) threads.set(p.root, []);
+    threads.get(p.root).push(p);
+    authors.add(p.author);
+    topics.add(p.topic);
+    cursor = p.id;
+  }
+}
+async function poll() {
+  try {
+    let data;
+    do {
+      const response = await fetch("updates?after=" + cursor);
+      if (!response.ok) throw new Error(response.status);
+      data = await response.json();
+      ingest(data);
+    } while (data.more);
+    if (posts.size > shown) {
+      // Never shuffle rows out from under someone reading an older page.
+      if (!shown || !$("thread-nav").hidden ||
+          (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open && getSelection().isCollapsed)) {
+        draw(true);
+      } else {
+        const n = posts.size - shown;
+        $("updates").textContent = fmt(n) + (n === 1 ? " new post" : " new posts") + " · Latest ↑";
+        $("updates").hidden = false;
+      }
+    }
+    $("live").removeAttribute("data-error");
+    if (data.archive) {
+      $("live").textContent = "Archive";
+      return;
+    }
+    $("live").textContent = "● Live · every 2 s";
+  } catch (error) {
+    $("live").setAttribute("data-error", "");
+    $("live").textContent = "Board unavailable · retrying";
+  }
+  setTimeout(poll, 2000);
+}
+if (snapshot) {
+  ingest(snapshot);
+  $("live").textContent = "Offline snapshot";
+  draw();
+} else {
+  draw();
+  poll();
+}
+</script>
+</body>
+</html>

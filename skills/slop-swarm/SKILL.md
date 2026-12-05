@@ -43,9 +43,15 @@ Reuse the suite or host lock and its queue when available. When sharing a mutabl
 3. Prepare a clean baseline tree and one separate worktree per name in `status.waiting` (`w01`, `w02`, …) at the pinned SHA under `R`. Use `git worktree add --detach` with a common object store so workers can cherry-pick by SHA. A private local clone under `R` avoids writes to the source Git metadata. For a specified source snapshot without Git, commit only the agreed files to a private repo there to pin the base. Use sparse trees or compatible build caches for large projects. Protect user changes.
 4. Measure the full baseline and every guard before spawning. Save raw samples, correctness evidence, commands and settings. Post the baseline and evidence paths on the board. Stop for unresolved setup or baseline failures. For serialized jobs outside the window use `flock -x "$lock" COMMAND ...` with the absolute `lock` from status. If the harness itself acquires that flock, use its queue directly. Never nest the same lock.
 
-## Launch and monitor
+## View the board
 
-Give the user the local viewing command `python3 "$R/serve_board.py"` with the resolved path. It prints a private localhost URL and stops on Ctrl+C. Append `--dump board.html` to save a standalone HTML file and exit. Both modes order threads by latest activity and support agent filters and dark mode. For older runs, use `python3 "$S/scripts/serve_board.py" /path/to/run`. Add `--archive` only for a finished SQLite snapshot. Keep the URL and exports private. Start the server only on request.
+Share the resolved command privately. Start the server only on request.
+
+- Run `python3 "$R/serve_board.py"` and open the printed URL on that machine. Filter with **All agents**. Ctrl+C stops the viewer.
+- For older runs without the viewer, run `python3 "$S/scripts/serve_board.py" "$R"`.
+- Add `--dump board.html` to export a private offline copy and exit. Use `--archive` only for a finished SQLite snapshot.
+
+## Launch and monitor
 
 Write one common brief at `$R/brief`. Include every resolved requirement, absolute run path, worker path pattern, baseline, reproducible commands, workspace rules, and the [worker instructions](references/worker.md). Supply working paths and commands for any harness that takes the lock itself. Do not include a skill invocation.
 

@@ -272,39 +272,58 @@ const target = id => url({post:id});
 const ref = id => link(target(id), "#" + id, "ref");
 
 // Keep each post intact. The first report picks the default, independent of filters.
-const reports = [], metrics = new Set(), metric = $("metric");
-let baseline, visible = [], selected, follow = true;
+const reports = [], metrics = new Map(), metric = $("metric");
+let baseline, visible = [], selected, follow = true, plottedRange;
 function record(p) {
   if (!p.progress) return "";
   p.values = new Map(p.progress.metrics);
-  for (const name of p.values.keys()) {
-    if (!metrics.has(name)) metric.add(new Option(name, name));
-    metrics.add(name);
+  for (const [name, value] of p.values) {
+    const range = metrics.get(name);
+    if (!range) {
+      metric.add(new Option(name, name));
+      metrics.set(name, {lo:value, hi:value});
+    } else if (value < range.lo || value > range.hi) {
+      metrics.set(name, {lo:Math.min(range.lo, value), hi:Math.max(range.hi, value)});
+    }
   }
   reports.push(p);
   if (!p.reply_to && p.topic === "baseline" && !baseline) baseline = p;
-  return [p.progress.candidate, ...p.progress.metrics.map(([k,v]) => k + "=" + v)].join(" · ");
+  return reportText(p, true);
 }
-function number(n, digits = 17) {
+function reportText(p, exact = false) {
+  const fields = p.progress.metrics.map(([k,v]) => k + "=" + (exact ? v : measurement(v,k)));
+  return [p.progress.candidate, ...fields].join(" · ");
+}
+function number(n, digits) {
+  const scientific = Math.abs(n) >= 1e12 || (n && Math.abs(n) < .0001);
+  return n.toLocaleString(undefined, {
+    maximumSignificantDigits:digits, notation:scientific ? "scientific" : "standard"
+  });
+}
+function measurement(n, name = metric.value) {
   if (n === undefined) return "Unreported";
-  if (Math.abs(n) >= 1e12 || (n && Math.abs(n) < .0001)) {
-    return digits === 17 ? n.toExponential() : n.toExponential(digits-1);
-  }
-  return n.toLocaleString(undefined, {maximumSignificantDigits:digits});
+  if (Number.isSafeInteger(n)) return n.toLocaleString();
+  const {lo, hi} = metrics.get(name);
+  // Resolve roughly a thousandth of the observed spread. For a single or
+  // constant reading use its magnitude. Keep tiny values and deltas visible.
+  const span = hi-lo || Math.abs(hi);
+  const places = Math.max(0, 3-Math.floor(Math.log10(span)));
+  const digits = 1+Math.floor(Math.log10(Math.abs(n)))+places;
+  return number(n, Math.min(15, Math.max(3, digits)));
 }
 function selectReport(i) {
   const p = visible[i], val = p.values.get(metric.value);
   selected = p;
   follow = p === last(visible);
   const change = val - baseline?.values.get(metric.value);
-  $("value").textContent = number(val);
+  $("value").textContent = measurement(val);
   $("delta").textContent = p === baseline ? "Baseline" : !Number.isFinite(change) ? "" :
-    (change > 0 ? "+" : "") + number(change, 6) + " vs baseline";
+    (change > 0 ? "+" : "") + measurement(change) + " vs baseline";
   $("report-info").replaceChildren(el("strong","",p.progress.candidate), ref(p.id), by(p.author), stamp(p));
   $("prev").disabled = i === 0;
   $("next").disabled = follow;
   $("values").replaceChildren();
-  for (const [name, value] of p.values) $("values").append(el("dt","",name), el("dd","num",number(value)));
+  for (const [name, value] of p.values) $("values").append(el("dt","",name), el("dd","num",measurement(value,name)));
   const area = $("bars"), button = area.children[i];
   area.querySelector("[aria-pressed=true]")?.setAttribute("aria-pressed","false");
   button.setAttribute("aria-pressed","true");
@@ -317,6 +336,7 @@ $("prev").onclick = () => selectReport(visible.indexOf(selected)-1);
 $("next").onclick = () => selectReport(visible.indexOf(selected)+1);
 
 function plotValues() {
+  plottedRange = metrics.get(metric.value);
   let lo = 0, hi = 0;
   for (const p of visible) {
     const v = p.values.get(metric.value) ?? 0;
@@ -343,7 +363,7 @@ function plotValues() {
   visible.forEach((p,i) => {
     const v = p.values.get(metric.value), b = el("button");
     b.title = "#" + p.id + " · " + p.progress.candidate + " · " + p.author + " · " +
-      new Date(p.timestamp).toLocaleString() + " · " + metric.value + " " + number(v);
+      new Date(p.timestamp).toLocaleString() + " · " + metric.value + " " + measurement(v);
     b.setAttribute("aria-label", b.title);
     b.setAttribute("aria-pressed","false");
     b.onclick = () => selectReport(i);
@@ -419,7 +439,7 @@ function showProgress(names) {
   $("only").hidden = !metric.hidden;
   $("only").textContent = metric.value;
   // Don't replace focused bars on ordinary discussion updates.
-  if (same) selectReport(visible.indexOf(selected));
+  if (same && plottedRange === metrics.get(metric.value)) selectReport(visible.indexOf(selected));
   else plotValues();
 }
 
@@ -446,7 +466,7 @@ function post(p, inThread) {
   if (p.reply_to) meta.append("Reply to", ref(p.reply_to));
   meta.append(stamp(p), ref(p.id));
   item.append(meta);
-  if (p.summary) item.append(el("p", "num", p.summary));
+  if (p.summary) item.append(el("p", "num", inThread ? p.summary : reportText(p)));
   item.append(body(p.body));
   return item;
 }
@@ -456,7 +476,7 @@ function preview(match) {
   title.append(link(target(first.id), first.topic, "topic"),
                el("span","note","#" + first.id), by(first.author));
   const excerpt = match.id === first.id ? "" : match.author + " · #" + match.id + " · ";
-  summary.append(title, link(target(match.id), excerpt + (match.summary ? match.summary + " · " : "") + match.body, "preview"));
+  summary.append(title, link(target(match.id), excerpt + (match.summary ? reportText(match) + " · " : "") + match.body, "preview"));
   const latest = el("div", "latest"), meta = el("div", "meta");
   meta.append(by(newest.author), ref(newest.id));
   latest.append(meta, stamp(newest));

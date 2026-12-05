@@ -13,7 +13,7 @@ Read the request and immediate conversation. Use the current workspace or a sour
 
 - Exact number of fresh workers and duration of one shared exploration window.
 - Repository or codebase, unambiguous starting revision and allowed scope of edits. Resolve a named ref to a full commit once. If a branch and a supplied SHA disagree, ask which governs.
-- Metric and direction, full deciding benchmark, inputs, launch and build settings, and how to score and compare results. Identify the actual commands or a reproducible harness.
+- Objectives, directions, full benchmark or evaluation, inputs, launch and build settings, and how to compare results across goals. Identify the actual commands or a reproducible harness.
 - Correctness and implementation requirements, how to check them, protected workloads and acceptance limits (or explicitly none). Resolve ambiguity about what counts as a regression or a win.
 - Allowed hardware, compute and concurrency limits, including the target and thread budget when relevant. Identify shared resources, activities that can invalidate a result, and any required lock or reservation.
 
@@ -43,11 +43,13 @@ Reuse the suite or host lock and its queue when available. When sharing a mutabl
 3. Prepare a clean baseline tree and one separate worktree per name in `status.waiting` (`w01`, `w02`, …) at the pinned SHA under `R`. Use `git worktree add --detach` with a common object store so workers can cherry-pick by SHA. A private local clone under `R` avoids writes to the source Git metadata. For a specified source snapshot without Git, commit only the agreed files to a private repo there to pin the base. Use sparse trees or compatible build caches for large projects. Protect user changes.
 4. Measure the full baseline and every guard before spawning. Save raw samples, correctness evidence, commands and settings. Post the baseline and evidence paths on the board. Stop for unresolved setup or baseline failures. For serialized jobs outside the window use `flock -x "$lock" COMMAND ...` with the absolute `lock` from status. If the harness itself acquires that flock, use its queue directly. Never nest the same lock.
 
-## View the board
+## Track and view progress
+
+For numeric goals, attach an ordered tuple to the first `baseline` post with `--progress baseline NAME=NUMBER [NAME=NUMBER ...]`. Use the same metric names, units and evaluation settings in the brief and submissions. The first metric in the first report is the default chart. Workers may add metrics or calculate aggregates. Document their meaning and keep incomparable measurements under different names. The chart shows reported values. Apply the agreed acceptance criteria during verification.
 
 Share the resolved command privately. Start the server only on request.
 
-- Run `python3 "$R/serve_board.py"` and open the printed URL on that machine. Filter with **All agents**. Ctrl+C stops the viewer.
+- Run `python3 "$R/serve_board.py"` and open the printed URL locally. Select a metric, tap a bar or filter by **All agents**. Ctrl+C stops the viewer.
 - For older runs without the viewer, run `python3 "$S/scripts/serve_board.py" "$R"`.
 - Add `--dump board.html` to export a private offline copy and exit. Use `--archive` only for a finished SQLite snapshot.
 

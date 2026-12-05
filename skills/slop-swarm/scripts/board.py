@@ -4,11 +4,45 @@
 import argparse
 import fcntl
 import json
+import math
 import os
 import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+
+
+def progress(fields):
+    candidate, *pairs = fields
+    if not candidate.strip() or not pairs:
+        raise ValueError("--progress requires a candidate and at least one NAME=NUMBER")
+    metrics = {}
+    for pair in pairs:
+        name, sep, number = pair.partition("=")
+        name = name.strip()
+        if not sep or not name or name in metrics:
+            raise ValueError("progress metrics must have distinct nonempty names")
+        try:
+            value = float(number)
+        except ValueError:
+            raise ValueError(f"expected a number for {name}") from None
+        if not math.isfinite(value):
+            raise ValueError(f"expected a finite number for {name}")
+        if value.is_integer() and abs(value) <= 2**53 - 1:
+            value = int(value)
+        elif number.strip().lstrip("+-").isdecimal():
+            raise ValueError(f"{name} exceeds the browser's safe integer range")
+        metrics[name] = value
+    # Pairs preserve the display order even for numeric metric names.
+    return {"candidate": candidate.strip(), "metrics": list(metrics.items())}
+
+
+def read_post(row):
+    post = dict(row)
+    raw = post.pop("progress", None)
+    if raw is not None:
+        post["progress"] = json.loads(raw)
+    return post
 
 
 def main():
@@ -19,12 +53,26 @@ def main():
     where = post.add_mutually_exclusive_group(required=True)
     where.add_argument("--topic")
     where.add_argument("--reply-to", type=int)
+    post.add_argument(
+        "--progress",
+        nargs="+",
+        action="append",
+        metavar="FIELD",
+        help="attach CANDIDATE NAME=NUMBER [NAME=NUMBER ...] in display order",
+    )
     feed = commands.add_parser("feed")
     feed.add_argument("--after", type=int, default=0)
     feed.add_argument("--limit", type=int, default=100)
     commands.add_parser("thread").add_argument("id", type=int)
     commands.add_parser("search").add_argument("text")
     a = parser.parse_args()
+    if a.cmd == "post" and a.progress:
+        if len(a.progress) != 1:
+            parser.error("supply one --progress tuple per post")
+        try:
+            a.progress = json.dumps(progress(a.progress[0]), ensure_ascii=False)
+        except ValueError as e:
+            parser.error(str(e))
     body = sys.stdin.read().rstrip("\n") if a.cmd == "post" else ""
     script = Path(__file__).resolve()
     os.umask(0o077)
@@ -45,7 +93,13 @@ def handle(db, script, parser, a, body):
     db.execute("""CREATE TABLE IF NOT EXISTS posts(
         id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL,
         timestamp TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-        topic TEXT NOT NULL, body TEXT NOT NULL, root INTEGER, reply_to INTEGER)""")
+        topic TEXT NOT NULL, body TEXT NOT NULL, root INTEGER, reply_to INTEGER,
+        progress TEXT)""")
+
+    def has_progress():
+        return any(
+            r["name"] == "progress" for r in db.execute("PRAGMA table_info(posts)")
+        )
 
     def lookup(i):
         row = db.execute("SELECT root,topic FROM posts WHERE id=?", (i,)).fetchone()
@@ -55,7 +109,8 @@ def handle(db, script, parser, a, body):
 
     def select(clause, params):
         return [
-            dict(r) for r in db.execute("SELECT * FROM posts WHERE " + clause, params)
+            read_post(r)
+            for r in db.execute("SELECT * FROM posts WHERE " + clause, params)
         ]
 
     if a.cmd == "post":
@@ -69,6 +124,11 @@ def handle(db, script, parser, a, body):
             ).lastrowid
             if root is None:
                 db.execute("UPDATE posts SET root=id WHERE id=?", (i,))
+            if a.progress:
+                # The INSERT holds the writer lock across the legacy schema check.
+                if not has_progress():
+                    db.execute("ALTER TABLE posts ADD COLUMN progress TEXT")
+                db.execute("UPDATE posts SET progress=? WHERE id=?", (a.progress, i))
         return {"id": i}
     if a.cmd == "feed":
         if a.after < 0 or a.limit < 1:
@@ -77,12 +137,10 @@ def handle(db, script, parser, a, body):
         return {"posts": rows, "next_cursor": rows[-1]["id"] if rows else a.after}
     if a.cmd == "thread":
         return {"posts": select("root=? ORDER BY id", (lookup(a.id)[0],))}
-    return {
-        "posts": select(
-            "instr(lower(topic),lower(?)) OR instr(lower(body),lower(?)) ORDER BY id",
-            (a.text, a.text),
-        )
-    }
+    query = "instr(lower(topic),lower(?1)) OR instr(lower(body),lower(?1))"
+    if has_progress():
+        query += " OR instr(lower(progress),lower(?1))"
+    return {"posts": select(query + " ORDER BY id", (a.text,))}
 
 
 if __name__ == "__main__":

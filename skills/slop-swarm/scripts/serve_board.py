@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from board import read_post
+
 HERE = Path(__file__).resolve().parent
 BATCH = 500
 
@@ -28,7 +30,7 @@ def updates(db, after, archive, limit=BATCH):
         rows = conn.execute(
             "SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", (after, limit)
         ).fetchall()
-    data.update(posts=[dict(row) for row in rows], more=len(rows) == limit)
+    data.update(posts=[read_post(row) for row in rows], more=len(rows) == limit)
     return data
 
 

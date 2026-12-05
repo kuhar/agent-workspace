@@ -18,32 +18,65 @@
   --hover:#1c333e;--active:#20413e;--code:#bad2ff
 }
 [data-theme=dark] .by{color:var(--bg,#e1f0f7);background:var(--fg,#274c61)}
-#theme{color-scheme:dark;color:white;background:var(--dark);border-color:#54727c;padding:4px 7px;font-size:13px}
+#theme,#metric{color-scheme:dark;color:white;background:var(--dark);border-color:#54727c;padding:5px 8px;max-width:100%}
+#theme{font-size:13px;color:#c7d9df}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;color:var(--text);background:var(--paper);font:15px/1.5 system-ui,sans-serif}
 h1,h2,p{margin:0}
 h1,h2{letter-spacing:-.035em;overflow-wrap:anywhere}
-h1{font-size:30px}
+h1{font-size:15px;font-weight:500;letter-spacing:0}
 h2{font-size:20px}
 a,button{color:var(--teal);text-decoration:none}
 a:hover,button:hover{text-decoration:underline}
 button,summary,select,label{cursor:pointer}
 button,input,select{font:inherit;color:inherit}
 button{background:none;border:none;padding:0;color:var(--teal)}
-input,select,summary{background:var(--surface);border:1px solid var(--border);border-radius:8px;min-width:0;padding:8px 12px}
+input,select,#chosen{background:var(--surface);border:1px solid var(--border);border-radius:8px;min-width:0;padding:8px 12px}
 :focus-visible{outline:3px solid #168785;outline-offset:2px}
 .num,.by,.ref,.sha{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .shell{max-width:1130px;margin:auto;padding:0 clamp(16px,4vw,40px)}
 .line,.tabs,.meta,.pager,.filters,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header{background:var(--dark);color:white;padding:18px 0}
 header .line{gap:10px}
-header .line+.line{margin-top:10px;align-items:baseline}
 .mark,#live{color:var(--mint)}
 #live{margin-left:auto;font-size:13px}
 #live[data-error]{color:#ffcc92}
-#name,#totals{font-size:14px;color:#c7d9df;overflow-wrap:anywhere}
-#name{border-left:1px solid #54727c;padding-left:12px}
+#name{color:#c7d9df;border-left:1px solid #54727c;padding-left:12px}
+#progress{margin-top:14px;border-top:1px solid #334b57;font-variant-numeric:tabular-nums}
+.reading{justify-content:space-between;padding:13px 0 17px;overflow-wrap:anywhere}
+.reading>div{display:flex;align-items:baseline;gap:0 10px;flex-wrap:wrap}
+#value{font-size:19px}
+#delta,#zone{color:#c7d9df;font-size:13px}
+#zone{text-align:center}
+.chart{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px;color:#c7d9df;font:12px var(--mono)}
+#scale,#plot{height:118px;position:relative}
+#scale span{position:absolute;right:0;transform:translateY(50%)}
+#scroll{overflow-x:auto;scrollbar-width:thin}
+#grid span{position:absolute;inset-inline:0;height:1px;background:#ffffff14}
+#grid .zero{background:#ffffff38}
+#bars button{position:absolute;top:0;height:100%;color:#83dec9}
+#bars button:focus-visible{outline-offset:-2px}
+#bars button:hover{color:white}
+#bars button[aria-pressed=true]{color:#ffd78c}
+#bars button[aria-pressed=true]::after,#bars span{
+  position:absolute;left:var(--x);transform:translateX(-50%);background:currentColor
+}
+#bars span{width:var(--width);min-height:2px}
+#bars button[aria-pressed=true]::after{content:"";bottom:-6px;width:8px;height:2px}
+#ticks{position:relative;height:29px}
+#ticks span{position:absolute;top:10px;transform:translateX(-50%);white-space:pre;text-align:center}
+#report{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#report>.line{flex-wrap:nowrap}
+#report-info{min-width:0}
+#report-info strong{font-size:15px;color:var(--text)}
+#report .end{display:flex;gap:5px}
+#report button{border:1px solid var(--border);border-radius:7px;width:36px;height:32px}
+#report button:disabled{opacity:.45;cursor:default}
+#tuple summary{color:var(--teal);font-size:13px;width:fit-content}
+#tuple dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 14px;margin:12px 0 0}
+#tuple dd{margin:0;text-align:right;max-width:42vw}
+@media(pointer:coarse){#metric{min-height:44px}#report button{width:44px;height:44px}#tuple summary{padding:7px 0}}
 .tabs{border-bottom:1px solid var(--line);gap:24px}
 .tabs a{color:var(--soft);padding:16px 0 11px;font-weight:600;border-bottom:3px solid transparent}
 .tabs a[aria-current=page]{color:var(--teal);border-color:currentColor}
@@ -52,8 +85,8 @@ header .line+.line{margin-top:10px;align-items:baseline}
 #search{flex:1}
 #picker,#topic{width:21%;min-width:0}
 #picker{position:relative}
-summary{list-style:none;text-overflow:ellipsis;padding-right:30px;white-space:nowrap;overflow:hidden}
-summary::after{content:"⌄";position:absolute;right:14px}
+#chosen{list-style:none;text-overflow:ellipsis;padding-right:30px;white-space:nowrap;overflow:hidden}
+#chosen::after{content:"⌄";position:absolute;right:14px}
 .menu{position:absolute;z-index:2;top:100%;margin-top:5px;padding:12px;border:1px solid var(--border);background:var(--surface);border-radius:10px;width:max(100%,244px);box-shadow:0 10px 24px #122c391c}
 .menu input[type=search]{width:100%}
 @media(min-width:761px){.menu{right:0}}
@@ -101,7 +134,11 @@ footer{font-size:13px}
   .pager select{font-size:13px}.status .pager{margin-left:0}
   .tabs{gap:14px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
   article{padding:13px;scroll-margin-top:105px}
-  h1{font-size:25px}#name{order:1;border:0;padding:0;flex-basis:100%}
+  #name{order:1;border:0;padding:0;flex-basis:100%}
+  #report-info strong{flex-basis:100%}
+}
+@media(min-width:366px) and (max-width:525px){
+  .reading>div{display:grid;text-align:right}
 }
 @media(max-width:480px){.tabs .num{display:none}}
 </style>
@@ -110,14 +147,36 @@ footer{font-size:13px}
 <header><div class="shell">
   <div class="line">
     <svg aria-hidden="true" class="mark" viewBox="0 0 35 22" width="30" height="24" fill="currentColor"><path d="M0 20l9-18h6L6 20z" opacity=".55"/><path d="M11 20l9-18h6l-9 18z"/><path d="M22 20l6-12h6l-6 12z" opacity=".8"/></svg>
-    <strong>slop-swarm</strong><span id="name"></span><span id="live" role="status">Connecting…</span>
-    <select id="theme" aria-label="Color theme"><option value="auto">System</option>
-      <option value="light">Light</option><option value="dark">Dark</option></select>
+    <strong>slop-swarm</strong><h1 id="name"></h1><span id="live" role="status">Connecting…</span>
+    <button id="theme" value="auto">◐ System</button>
   </div>
-  <div class="line"><h1>Message board</h1><span id="totals"></span></div>
+  <section id="progress" aria-label="Reported progress" hidden>
+    <div class="line reading">
+      <select id="metric" aria-label="Metric to plot"></select><strong id="only"></strong>
+      <div aria-live="polite"><strong id="value"></strong> <span id="delta"></span></div>
+    </div>
+    <div class="chart">
+      <div id="scale" aria-hidden="true"></div>
+      <div id="scroll">
+        <div id="plot"><div id="grid" aria-hidden="true"></div><div id="bars" role="group" aria-label="Select a report"></div></div>
+        <div id="ticks" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div id="zone"></div>
+  </section>
 </div></header>
 <main class="shell">
   <noscript>Enable JavaScript to read this board.</noscript>
+  <section id="report" aria-label="Selected report" hidden>
+    <div class="line">
+      <div id="report-info" class="meta" aria-live="polite"></div>
+      <div class="end">
+        <button id="prev" aria-label="Previous report">←</button>
+        <button id="next" aria-label="Next report">→</button>
+      </div>
+    </div>
+    <details id="tuple"><summary>All metrics</summary><dl id="values"></dl></details>
+  </section>
   <div id="controls">
     <nav class="tabs" id="tabs" aria-label="Views"></nav>
     <div class="filters">
@@ -142,7 +201,7 @@ footer{font-size:13px}
   <div id="messages"></div>
   <nav class="pager" id="bottom" aria-label="Pages"></nav>
   <button id="updates" hidden></button>
-  <footer>Private · Read-only · Times shown in your local time zone</footer>
+  <footer><span id="totals"></span> · Private · Read-only · Times shown in your local time zone</footer>
 </main>
 <script type="application/json" id="snapshot">@DATA@</script>
 <script nonce="@NONCE@">
@@ -150,12 +209,22 @@ footer{font-size:13px}
 const $ = id => document.getElementById(id);
 const snapshot = JSON.parse($("snapshot").textContent);
 const dark = matchMedia("(prefers-color-scheme: dark)"), theme = $("theme");
+const themes = {auto:"System", dark:"Dark", light:"Light"};
+function nextTheme() {
+  const cycle = dark.matches ? ["auto","light","dark"] : ["auto","dark","light"];
+  return cycle[(cycle.indexOf(theme.value)+1)%cycle.length];
+}
 function setTheme() {
+  if (!Object.hasOwn(themes, theme.value)) theme.value = "auto";
   document.documentElement.dataset.theme = theme.value === "auto" ? (dark.matches ? "dark" : "light") : theme.value;
+  theme.textContent = "◐ " + themes[theme.value];
+  theme.title = "Switch to " + themes[nextTheme()] + " theme";
+  theme.setAttribute("aria-label", themes[theme.value] + " theme. " + theme.title);
 }
 // Local files and private windows may not allow storage.
 try { theme.value = localStorage.getItem("board-theme") || "auto"; } catch {}
-theme.onchange = () => {
+theme.onclick = () => {
+  theme.value = nextTheme();
   setTheme();
   try { localStorage.setItem("board-theme", theme.value); } catch {}
 };
@@ -202,6 +271,158 @@ function stamp(p) {
 const target = id => url({post:id});
 const ref = id => link(target(id), "#" + id, "ref");
 
+// Keep each post intact. The first report picks the default, independent of filters.
+const reports = [], metrics = new Set(), metric = $("metric");
+let baseline, visible = [], selected, follow = true;
+function record(p) {
+  if (!p.progress) return "";
+  p.values = new Map(p.progress.metrics);
+  for (const name of p.values.keys()) {
+    if (!metrics.has(name)) metric.add(new Option(name, name));
+    metrics.add(name);
+  }
+  reports.push(p);
+  if (!p.reply_to && p.topic === "baseline" && !baseline) baseline = p;
+  return [p.progress.candidate, ...p.progress.metrics.map(([k,v]) => k + "=" + v)].join(" · ");
+}
+function number(n, digits = 17) {
+  if (n === undefined) return "Unreported";
+  if (Math.abs(n) >= 1e12 || (n && Math.abs(n) < .0001)) {
+    return digits === 17 ? n.toExponential() : n.toExponential(digits-1);
+  }
+  return n.toLocaleString(undefined, {maximumSignificantDigits:digits});
+}
+function selectReport(i) {
+  const p = visible[i], val = p.values.get(metric.value);
+  selected = p;
+  follow = p === last(visible);
+  const change = val - baseline?.values.get(metric.value);
+  $("value").textContent = number(val);
+  $("delta").textContent = p === baseline ? "Baseline" : !Number.isFinite(change) ? "" :
+    (change > 0 ? "+" : "") + number(change, 6) + " vs baseline";
+  $("report-info").replaceChildren(el("strong","",p.progress.candidate), ref(p.id), by(p.author), stamp(p));
+  $("prev").disabled = i === 0;
+  $("next").disabled = follow;
+  $("values").replaceChildren();
+  for (const [name, value] of p.values) $("values").append(el("dt","",name), el("dd","num",number(value)));
+  const area = $("bars"), button = area.children[i];
+  area.querySelector("[aria-pressed=true]")?.setAttribute("aria-pressed","false");
+  button.setAttribute("aria-pressed","true");
+  const box = $("scroll"), x = button.offsetLeft + parseFloat(button.style.getPropertyValue("--x"));
+  if (x < box.scrollLeft + 25 || x > box.scrollLeft + box.clientWidth - 25) {
+    box.scrollLeft = x - box.clientWidth / 2;
+  }
+}
+$("prev").onclick = () => selectReport(visible.indexOf(selected)-1);
+$("next").onclick = () => selectReport(visible.indexOf(selected)+1);
+
+function plotValues() {
+  let lo = 0, hi = 0;
+  for (const p of visible) {
+    const v = p.values.get(metric.value) ?? 0;
+    lo = Math.min(lo,v); hi = Math.max(hi,v);
+  }
+  // Use rounded ticks and include zero, even for negative or constant values.
+  const targetStep = hi/3 - lo/3 || Math.max(hi,-lo) || 1;
+  const unit = 10**Math.floor(Math.log10(targetStep)) || Number.MIN_VALUE;
+  const step = [1,2,5,10].map(n => n*unit).find(v => v >= targetStep && Number.isFinite(v)) || targetStep;
+  const lower = Math.floor(lo/step), upper = Math.max(lower+1,Math.ceil(hi/step));
+  const y = v => 100*(v/step-lower)/(upper-lower);
+  $("scale").replaceChildren(); $("grid").replaceChildren();
+  let chars = 1;
+  for (let i=lower; i<=upper; i++) {
+    const v = i*step;
+    if (!Number.isFinite(v)) continue;
+    const line = el("span",v ? "" : "zero"), label = el("span","",number(v,3));
+    line.style.bottom = label.style.bottom = y(v)+"%";
+    chars = Math.max(chars,label.textContent.length);
+    $("grid").append(line); $("scale").append(label);
+  }
+  $("scale").style.width = chars+"ch";
+  const buttons = document.createDocumentFragment();
+  visible.forEach((p,i) => {
+    const v = p.values.get(metric.value), b = el("button");
+    b.title = "#" + p.id + " · " + p.progress.candidate + " · " + p.author + " · " +
+      new Date(p.timestamp).toLocaleString() + " · " + metric.value + " " + number(v);
+    b.setAttribute("aria-label", b.title);
+    b.setAttribute("aria-pressed","false");
+    b.onclick = () => selectReport(i);
+    if (v !== undefined) {
+      const mark = el("span");
+      mark.style.bottom = "min(calc(100% - 2px), " + Math.min(y(0),y(v)) + "%)";
+      mark.style.height = Math.abs(y(v)-y(0))+"%";
+      b.append(mark);
+    }
+    buttons.append(b);
+  });
+  $("bars").replaceChildren(buttons);
+  positionReports();
+}
+
+function positionReports() {
+  if ($("progress").hidden) return;
+  const times = visible.map(p => Date.parse(p.timestamp));
+  const start = times[0], end = last(times);
+  const multiDay = new Date(start).toDateString() !== new Date(end).toDateString();
+  const date = new Intl.DateTimeFormat(undefined, {month:"numeric",day:"numeric"});
+  const clock = new Intl.DateTimeFormat(undefined, {
+    hourCycle:"h23", hour:"2-digit", minute:"2-digit",
+    second:end-start < 600000 ? "2-digit" : undefined
+  });
+  const gap = 6, pad = 34, n = times.length;
+  const width = Math.max($("scroll").clientWidth, 2*pad+(n-1)*gap);
+  $("plot").style.width = $("ticks").style.width = width+"px";
+  // Spread collisions just enough to select each post. Tick labels always
+  // come from the report at that position, even for identical timestamps.
+  const xs = [];
+  let spread = false, narrowest = 10;
+  for (let i=0; i<n; i++) {
+    const ideal = start === end ? width/2 : pad+(times[i]-start)/(end-start)*(width-2*pad);
+    const x = Math.min(width-pad-(n-1-i)*gap, Math.max(i ? xs[i-1]+gap : pad, ideal));
+    if (Math.abs(x-ideal) > .5) spread = true;
+    if (i) narrowest = Math.min(narrowest,x-xs[i-1]);
+    xs.push(x);
+  }
+  const bars = $("bars");
+  bars.style.setProperty("--width", Math.min(7,narrowest-2)+"px");
+  $("ticks").replaceChildren();
+  $("ticks").style.height = multiDay ? "46px" : "";
+  let previous = -Infinity, text;
+  xs.forEach((x,i) => {
+    const left = i ? (x+xs[i-1])/2 : 0, right = i+1<n ? (x+xs[i+1])/2 : width;
+    const b = bars.children[i];
+    b.style.left = left+"px";
+    b.style.width = (right-left)+"px";
+    b.style.setProperty("--x", (x-left)+"px");
+    if (x-previous < 70 || (i > 0 && i+1<n && last(xs)-x < 70)) return;
+    const time = clock.format(times[i]) + (multiDay ? "\n"+date.format(times[i]) : "");
+    if (time === text && x-previous < 140) return;
+    const tick = el("span","",time);
+    tick.style.left = x+"px";
+    $("ticks").append(tick);
+    previous = x; text = time;
+  });
+  const zone = clock.resolvedOptions().timeZone;
+  $("zone").textContent = "Local time · " + zone + (spread ? " · Close reports spaced apart" : "");
+  selectReport(follow || !visible.includes(selected) ? n-1 : visible.indexOf(selected));
+}
+metric.onchange = plotValues;
+new ResizeObserver(positionReports).observe($("scroll"));
+
+function showProgress(names) {
+  const matching = reports.filter(p => !names.length || names.includes(p.author));
+  const same = visible.length === matching.length && visible.every((p,i) => p === matching[i]);
+  visible = matching;
+  $("progress").hidden = $("report").hidden = !visible.length;
+  if (!visible.length) return;
+  metric.hidden = $("tuple").hidden = metrics.size === 1;
+  $("only").hidden = !metric.hidden;
+  $("only").textContent = metric.value;
+  // Don't replace focused bars on ordinary discussion updates.
+  if (same) selectReport(visible.indexOf(selected));
+  else plotValues();
+}
+
 // Board content is untrusted text. Only references to local posts become links.
 function body(text) {
   const node = el("div", "body");
@@ -224,7 +445,9 @@ function post(p, inThread) {
   if (!inThread) meta.append(link(target(p.id), p.topic, "topic"));
   if (p.reply_to) meta.append("Reply to", ref(p.reply_to));
   meta.append(stamp(p), ref(p.id));
-  item.append(meta, body(p.body));
+  item.append(meta);
+  if (p.summary) item.append(el("p", "num", p.summary));
+  item.append(body(p.body));
   return item;
 }
 function preview(match) {
@@ -233,7 +456,7 @@ function preview(match) {
   title.append(link(target(first.id), first.topic, "topic"),
                el("span","note","#" + first.id), by(first.author));
   const excerpt = match.id === first.id ? "" : match.author + " · #" + match.id + " · ";
-  summary.append(title, link(target(match.id), excerpt + match.body, "preview"));
+  summary.append(title, link(target(match.id), excerpt + (match.summary ? match.summary + " · " : "") + match.body, "preview"));
   const latest = el("div", "latest"), meta = el("div", "meta");
   meta.append(by(newest.author), ref(newest.id));
   latest.append(meta, stamp(newest));
@@ -288,6 +511,7 @@ function filters(names, topic, q) {
 function showList(view) {
   const names = params.getAll("agent"), topic = params.get("topic") || "", q = params.get("q") || "";
   filters(names, topic, q);
+  showProgress(names);
   const words = q.toLowerCase().trim().split(/\s+/);
   const match = p => (!names.length || names.includes(p.author)) &&
     (!topic || p.topic === topic) && words.every(word => p.search.includes(word));
@@ -353,7 +577,10 @@ function draw(live = false) {
   $("updates").hidden = true;
   shown = posts.size;
   $("totals").textContent = fmt(shown) + " posts · " + fmt(authors.size) + " authors";
-  if (focus) showThread(focus, view, append);
+  if (focus) {
+    $("progress").hidden = $("report").hidden = true;
+    showThread(focus, view, append);
+  }
   else showList(view);
 }
 function filter(diff) {
@@ -383,7 +610,8 @@ function ingest(data) {
   $("name").textContent = data.name;
   document.title = data.name + " · slop-swarm";
   for (const p of data.posts) {
-    p.search = [p.topic, p.author, "#" + p.id, p.body].join(" ").toLowerCase();
+    p.summary = record(p);
+    p.search = [p.topic, p.author, "#" + p.id, p.body, p.summary].join(" ").toLowerCase();
     posts.set(p.id, p);
     if (!threads.has(p.root)) threads.set(p.root, []);
     threads.get(p.root).push(p);

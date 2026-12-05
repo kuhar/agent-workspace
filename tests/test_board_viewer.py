@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
@@ -68,9 +69,12 @@ class BoardViewerTests(unittest.TestCase):
             # Keep an older snapshot open while new commits reside in the WAL.
             reader.execute("begin")
             reader.execute("select * from posts").fetchall()
-            self.post("--as", "b", "--reply-to", "1")
+            self.post("--as", "b", "--reply-to", "1", "--progress", "merged", "fixed=3")
             (reply,) = read(1)
             self.assertEqual((reply["id"], reply["author"], reply["root"]), (2, "b", 1))
+            self.assertEqual(
+                reply["progress"], {"candidate": "merged", "metrics": [["fixed", 3]]}
+            )
             self.assertEqual(read(2), [])
         for request, code in [
             (Request(url + "board.sqlite3"), 404),
@@ -85,7 +89,18 @@ class BoardViewerTests(unittest.TestCase):
 
     def test_dump(self):
         text = "</script><img src=x> & π @NONCE@"
-        self.post("--as", "a", "--topic", "test", text=text)
+        self.post(
+            "--as",
+            "a",
+            "--topic",
+            "test",
+            "--progress",
+            text,
+            "10=2",
+            "2=-1e-3",
+            "rows reviewed=0",
+            text=text,
+        )
         dest = self.run_dir / "snapshot.html"
         with closing(sqlite3.connect(self.db)) as db:
             insert = "insert into posts(author,topic,body,root,reply_to) values('b','test',?,1,1)"
@@ -100,6 +115,14 @@ class BoardViewerTests(unittest.TestCase):
             self.assertEqual(
                 (len(rows), rows[0]["body"], rows[-1]["body"]), (511, text, "509")
             )
+            self.assertEqual(
+                rows[0]["progress"],
+                {
+                    "candidate": text,
+                    "metrics": [["10", 2], ["2", -0.001], ["rows reviewed", 0]],
+                },
+            )
+            self.assertNotIn("progress", rows[1])
             self.assertIn("connect-src 'none'", content)
             for args in (["--archive", "--dump"], ["--dump", self.db]):
                 result = subprocess.run(
@@ -111,3 +134,56 @@ class BoardViewerTests(unittest.TestCase):
         )
         self.assertIn(b"<!doctype html>", html)
         self.assertFalse(self.db.with_name("board.sqlite3-wal").exists())
+
+    def test_legacy_board(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(
+                """CREATE TABLE posts(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL,
+                timestamp TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                topic TEXT NOT NULL, body TEXT NOT NULL, root INTEGER, reply_to INTEGER)"""
+            )
+        self.post("--as", "a", "--topic", "old")
+        subprocess.check_output([*self.viewer, "--archive", "--dump"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertNotIn(
+                "progress", [r[1] for r in db.execute("pragma table_info(posts)")]
+            )
+
+        def report(agent):
+            self.post(
+                "--as", agent, "--reply-to", "1", "--progress", "snapshot", "rows=42"
+            )
+
+        with ThreadPoolExecutor(2) as workers:
+            list(workers.map(report, "ab"))
+        page = json.loads(
+            subprocess.check_output([sys.executable, self.run_dir / "board.py", "feed"])
+        )
+        first, *replies = page["posts"]
+        self.assertNotIn("progress", first)
+        self.assertEqual(page["next_cursor"], 3)
+        self.assertEqual({r["author"] for r in replies}, set("ab"))
+        for reply in replies:
+            self.assertEqual(reply["progress"]["metrics"], [["rows", 42]])
+            self.assertEqual(reply["root"], 1)
+
+    def test_invalid_progress_is_not_posted(self):
+        for fields in (
+            [],
+            ["name"],
+            [" ", "x=3"],
+            ["a", "=4"],
+            ["a", "x"],
+            ["a", "x=1", "x=2"],
+            ["a", "x=nan"],
+            ["a", "x=1e400"],
+            ["a", "x=false"],
+            ["a", "x=9007199254740993"],
+            ["a", "x=1", "--progress", "b", "x=2"],
+        ):
+            with self.subTest(fields=fields), self.assertRaises(
+                subprocess.CalledProcessError
+            ):
+                self.post("--as", "a", "--topic", "test", "--progress", *fields)
+        self.assertFalse(self.db.exists())

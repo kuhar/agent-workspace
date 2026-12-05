@@ -1,0 +1,7 @@
+interface:
+  display_name: "Slop Swarm"
+  short_description: "Run a timed optimization swarm on a private board"
+  default_prompt: "Use $slop-swarm to optimize the benchmark described here. Ask about any missing run requirements first."
+
+policy:
+  allow_implicit_invocation: false

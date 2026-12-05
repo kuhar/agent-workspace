@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Prepare a private board and coordinate one shared exploration window."""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STATE = HERE / "window.json"
+QUEUE = HERE / "queue"
+
+
+def prepare(args):
+    if args.agents < 1 or args.seconds < 1:
+        raise SystemExit("agents and seconds must be positive")
+    root = args.root.expanduser().resolve(strict=True)
+    if args.lock and not args.lock.is_file():
+        raise SystemExit("--lock must name an existing shared lock file")
+    run = Path(tempfile.mkdtemp(prefix="slop-swarm.", dir=root))
+    for name in ("board.py", "swarm.py", "test_board.py"):
+        shutil.copyfile(HERE / name, run / name)
+    with (run / "test_board.log").open("w") as log:
+        subprocess.run(
+            [sys.executable, run / "test_board.py"],
+            env={**os.environ, "TMPDIR": str(run)},
+            stdout=log,
+            check=True,
+        )
+    lock = args.lock.resolve() if args.lock else run / "compute.lock"
+    if not args.lock:
+        lock.touch()
+    (run / QUEUE.name).mkdir()
+    state = {
+        "waiting": [f"w{i:02}" for i in range(1, args.agents + 1)],
+        "seconds": args.seconds,
+        "lock": str(lock),
+        "start": None,
+        "deadline": None,
+        "closed": False,
+    }
+    (run / STATE.name).write_text(json.dumps(state))
+    print(run)
+
+
+def read():
+    return json.loads(STATE.read_text())
+
+
+def utc(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(
+        timespec="milliseconds"
+    )
+
+
+def status(state):
+    if state["start"] is not None:
+        state["remaining"] = max(0, round(state["deadline"] - time.time(), 3))
+        state["start_utc"] = utc(state["start"])
+        state["deadline_utc"] = utc(state["deadline"])
+    print(json.dumps(state, separators=(",", ":")))
+
+
+def post(author, topic, body):
+    subprocess.run(
+        [sys.executable, HERE / "board.py", "post", "--as", author, "--topic", topic],
+        input=body,
+        text=True,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
+
+def update(name):
+    # Use a stable lock inode. Readers see either complete version via replace.
+    with (HERE / "window.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = read()
+        if state["closed"]:
+            raise SystemExit("exploration closed")
+        if name is None:
+            state["closed"] = True
+            if state["deadline"] is not None:
+                state["deadline"] = min(state["deadline"], time.time())
+            post("coordinator", "stop", "Exploration closed. Release your slot.")
+        else:
+            if name not in state["waiting"]:
+                raise SystemExit("unknown or already ready worker")
+            post(name, "ready", "Ready.")
+            state["waiting"].remove(name)
+            if not state["waiting"]:
+                state["start"] = time.time()
+                state["deadline"] = state["start"] + state["seconds"]
+                post("clock", "start", f"Submit before {utc(state['deadline'])}.")
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state))
+        tmp.replace(STATE)
+    if name is not None:
+        while state["start"] is None and not state["closed"]:
+            time.sleep(0.5)
+            state = read()
+        require_open(state)
+    status(state)
+
+
+def require_open(state):
+    if state["closed"] or state["start"] is None or time.time() >= state["deadline"]:
+        raise SystemExit("outside exploration window")
+
+
+@contextmanager
+def queue_guard():
+    with (HERE / "queue.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        yield
+
+
+def live_tickets():
+    # Each owner keeps an exclusive flock through the command. Unlike PIDs,
+    # these locks work across PID namespaces and disappear on process exit.
+    for path in sorted(QUEUE.glob("*.job")):
+        with path.open() as ticket:
+            try:
+                fcntl.flock(ticket, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield path
+            else:
+                path.unlink()
+
+
+def wait_for(lock, mode):
+    while True:
+        require_open(read())
+        try:
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            time.sleep(0.25)
+
+
+def locked(command, label):
+    if not command:
+        raise SystemExit("locked requires a command")
+    state = read()
+    require_open(state)
+    job = {
+        "cwd": os.path.relpath(Path.cwd(), HERE),
+        "label": label or Path(command[0]).name,
+        "queued": time.time(),
+        "start": None,
+    }
+    with queue_guard():
+        ahead = list(live_tickets())
+        ticket = (QUEUE / f"{time.monotonic_ns():020d}.job").open("x")
+        fcntl.flock(ticket, fcntl.LOCK_EX)
+        json.dump(job, ticket)
+        ticket.flush()
+    with ticket, open(state["lock"], "rb") as lock:
+        # Normally only the nearest predecessor is still live when it
+        # becomes our turn. Check the others too in case a waiter cancelled.
+        for path in reversed(ahead):
+            try:
+                older = path.open()
+            except FileNotFoundError:
+                continue
+            with older:
+                wait_for(older, fcntl.LOCK_SH)
+        wait_for(lock, fcntl.LOCK_EX)
+        with queue_guard():
+            job["start"] = time.time()
+            ticket.seek(0)
+            json.dump(job, ticket)
+            ticket.flush()
+        require_open(read())
+        # The foreground command retains both locks if its wrapper dies.
+        result = subprocess.run(
+            command, pass_fds=(ticket.fileno(), lock.fileno()), check=False
+        )
+        job.update(end=time.time(), returncode=result.returncode)
+        with (HERE / "jobs.jsonl").open("a") as history:
+            print(json.dumps(job, separators=(",", ":")), file=history)
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    cmds = parser.add_subparsers(dest="cmd", required=True)
+    setup = cmds.add_parser("prepare")
+    setup.add_argument("--root", type=Path, default=Path("/tmp"))
+    setup.add_argument("--agents", type=int, required=True)
+    setup.add_argument("--seconds", type=int, required=True)
+    setup.add_argument("--lock", type=Path)
+    cmds.add_parser("ready").add_argument("name")
+    cmds.add_parser("status")
+    cmds.add_parser("close")
+    cmds.add_parser("queue", help="show running and waiting jobs in arrival order")
+    job = cmds.add_parser("locked", help="queue a foreground command under flock")
+    job.add_argument("--label", help="short job name, e.g. build or benchmark")
+    job.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.cmd == "prepare":
+        prepare(args)
+    elif not STATE.is_file():
+        parser.error("use the copy of swarm.py in the private run directory")
+    elif args.cmd == "status":
+        status(read())
+    elif args.cmd == "queue":
+        with queue_guard():
+            jobs = [json.loads(path.read_text()) for path in live_tickets()]
+        print(json.dumps(jobs, separators=(",", ":")))
+    elif args.cmd == "locked":
+        sys.exit(locked(args.command, args.label))
+    else:
+        update(args.name if args.cmd == "ready" else None)
+
+
+if __name__ == "__main__":
+    main()

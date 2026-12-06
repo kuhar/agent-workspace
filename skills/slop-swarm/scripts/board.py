@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 
-def progress(fields):
+def progress(fields, minimize=(), maximize=()):
     candidate, *pairs = fields
     if not candidate.strip() or not pairs:
         raise ValueError("--progress requires a candidate and at least one NAME=NUMBER")
@@ -34,7 +34,16 @@ def progress(fields):
             raise ValueError(f"{name} exceeds the browser's safe integer range")
         metrics[name] = value
     # Pairs preserve the display order even for numeric metric names.
-    return {"candidate": candidate.strip(), "metrics": list(metrics.items())}
+    report = {"candidate": candidate.strip(), "metrics": list(metrics.items())}
+    goals = {}
+    for direction, names in (("min", minimize), ("max", maximize)):
+        for name in names:
+            if name not in metrics or name in goals:
+                raise ValueError(f"expected a distinct reported metric for {name!r}")
+            goals[name] = direction
+    if goals:
+        report["goals"] = goals
+    return report
 
 
 def read_post(row):
@@ -60,17 +69,29 @@ def main():
         metavar="FIELD",
         help="attach CANDIDATE NAME=NUMBER [NAME=NUMBER ...] in display order",
     )
+    for option in ("minimize", "maximize"):
+        post.add_argument(
+            "--" + option,
+            nargs="+",
+            action="extend",
+            default=[],
+            metavar="NAME",
+            help=f"declare which reported metrics to {option} (once per metric)",
+        )
     feed = commands.add_parser("feed")
     feed.add_argument("--after", type=int, default=0)
     feed.add_argument("--limit", type=int, default=100)
     commands.add_parser("thread").add_argument("id", type=int)
     commands.add_parser("search").add_argument("text")
     a = parser.parse_args()
+    if a.cmd == "post" and (a.minimize or a.maximize) and not a.progress:
+        parser.error("--minimize and --maximize require --progress")
     if a.cmd == "post" and a.progress:
         if len(a.progress) != 1:
             parser.error("supply one --progress tuple per post")
         try:
-            a.progress = json.dumps(progress(a.progress[0]), ensure_ascii=False)
+            report = progress(a.progress[0], a.minimize, a.maximize)
+            a.progress = json.dumps(report, ensure_ascii=False)
         except ValueError as e:
             parser.error(str(e))
     body = sys.stdin.read().rstrip("\n") if a.cmd == "post" else ""

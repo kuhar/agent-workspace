@@ -26,6 +26,8 @@ class BoardViewerTests(unittest.TestCase):
                     sys.executable,
                     SCRIPTS / "swarm.py",
                     "prepare",
+                    "--name",
+                    "parser-bug-fixes",
                     "--root",
                     tmp.name,
                     "--agents",
@@ -60,7 +62,9 @@ class BoardViewerTests(unittest.TestCase):
 
         def read(after):
             with http.open(url + f"updates?after={after}", timeout=5) as resp:
-                return json.load(resp)["posts"]
+                data = json.load(resp)
+                self.assertEqual(data["name"], "parser-bug-fixes")
+                return data["posts"]
 
         self.assertEqual(read(0), [])
         self.assertFalse(self.db.exists())
@@ -111,7 +115,9 @@ class BoardViewerTests(unittest.TestCase):
             self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
             content = dest.read_text()
             payload = content.split('id="snapshot">', 1)[1].split("</script>", 1)[0]
-            rows = json.loads(payload)["posts"]
+            data = json.loads(payload)
+            self.assertEqual(data["name"], "parser-bug-fixes")
+            rows = data["posts"]
             self.assertEqual(
                 (len(rows), rows[0]["body"], rows[-1]["body"]), (511, text, "509")
             )
@@ -168,6 +174,39 @@ class BoardViewerTests(unittest.TestCase):
             self.assertEqual(reply["progress"]["metrics"], [["rows", 42]])
             self.assertEqual(reply["root"], 1)
 
+    def test_directions(self):
+        self.post(
+            "--as",
+            "a",
+            "--topic",
+            "baseline",
+            "--progress",
+            "before",
+            "gcc=120",
+            "clang=90",
+            "bugs fixed=2",
+            "--minimize",
+            "gcc",
+            "clang",
+            "--maximize",
+            "bugs fixed",
+        )
+        self.post(
+            "--as", "b", "--topic", "submission", "--progress", "after", "gcc=110"
+        )
+        html = subprocess.check_output([*self.viewer, "--dump"], text=True)
+        payload = html.split('id="snapshot">', 1)[1].split("</script>", 1)[0]
+        first, second = json.loads(payload)["posts"]
+        self.assertEqual(
+            first["progress"],
+            {
+                "candidate": "before",
+                "metrics": [["gcc", 120], ["clang", 90], ["bugs fixed", 2]],
+                "goals": {"gcc": "min", "clang": "min", "bugs fixed": "max"},
+            },
+        )
+        self.assertNotIn("goals", second["progress"])
+
     def test_invalid_progress_is_not_posted(self):
         for fields in (
             [],
@@ -181,9 +220,15 @@ class BoardViewerTests(unittest.TestCase):
             ["a", "x=false"],
             ["a", "x=9007199254740993"],
             ["a", "x=1", "--progress", "b", "x=2"],
+            ["a", "x=1", "--minimize", "y"],
+            ["a", "x=1", "--minimize", "x", "--maximize", "x"],
+            ["a", "x=1", "--maximize", "x", "x"],
         ):
-            with self.subTest(fields=fields), self.assertRaises(
-                subprocess.CalledProcessError
+            with (
+                self.subTest(fields=fields),
+                self.assertRaises(subprocess.CalledProcessError),
             ):
                 self.post("--as", "a", "--topic", "test", "--progress", *fields)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.post("--as", "a", "--topic", "test", "--minimize", "x")
         self.assertFalse(self.db.exists())

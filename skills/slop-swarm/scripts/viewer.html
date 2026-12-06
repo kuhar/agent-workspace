@@ -39,6 +39,8 @@ input,select,#chosen{background:var(--surface);border:1px solid var(--border);bo
 .line,.tabs,.meta,.pager,.filters,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header{background:var(--dark);color:white;padding:18px 0}
 header .line{gap:10px}
+.home{color:inherit}
+#home{display:flex;align-items:center;gap:10px}
 .mark,#live{color:var(--mint)}
 #live{margin-left:auto;font-size:13px}
 #live[data-error]{color:#ffcc92}
@@ -47,23 +49,28 @@ header .line{gap:10px}
 .reading{justify-content:space-between;padding:13px 0 17px;overflow-wrap:anywhere}
 .reading>div{display:flex;align-items:baseline;gap:0 10px;flex-wrap:wrap}
 #value{font-size:19px}
-#delta,#zone{color:#c7d9df;font-size:13px}
-#zone{text-align:center}
+#delta,#legend,#noBars{color:#c7d9df;font-size:13px}
+#legend{gap:4px 12px}
+#zone{margin-left:auto}
+#direction{color:#c7d9df;padding:4px 8px;border:1px solid #54727c;border-radius:6px}
+#legend .best{color:var(--mint)}
 .chart{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px;color:#c7d9df;font:12px var(--mono)}
 #scale,#plot{height:118px;position:relative}
 #scale span{position:absolute;right:0;transform:translateY(50%)}
 #scroll{overflow-x:auto;scrollbar-width:thin}
 #grid span{position:absolute;inset-inline:0;height:1px;background:#ffffff14}
 #grid .zero{background:#ffffff38}
-#bars button{position:absolute;top:0;height:100%;color:#83dec9}
+#bars button{position:absolute;top:0;height:100%;color:#7693a7}
+#bars .record{color:var(--mint)}
+.best{color:var(--teal);font-weight:600;white-space:nowrap}
+#legend .best::before{content:"";display:inline-block;width:5px;height:12px;background:currentColor;margin-right:6px;vertical-align:-1px}
 #bars button:focus-visible{outline-offset:-2px}
-#bars button:hover{color:white}
-#bars button[aria-pressed=true]{color:#ffd78c}
+#bars button:hover{filter:brightness(1.15)}
 #bars button[aria-pressed=true]::after,#bars span{
   position:absolute;left:var(--x);transform:translateX(-50%);background:currentColor
 }
 #bars span{width:var(--width);min-height:2px}
-#bars button[aria-pressed=true]::after{content:"";bottom:-6px;width:8px;height:2px}
+#bars button[aria-pressed=true]::after{content:"";bottom:-6px;width:calc(var(--width) + 2px);height:3px;background:#ffd78c}
 #ticks{position:relative;height:29px}
 #ticks span{position:absolute;top:10px;transform:translateX(-50%);white-space:pre;text-align:center}
 #report{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
@@ -76,7 +83,7 @@ header .line{gap:10px}
 #tuple summary{color:var(--teal);font-size:13px;width:fit-content}
 #tuple dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 14px;margin:12px 0 0}
 #tuple dd{margin:0;text-align:right;max-width:42vw}
-@media(pointer:coarse){#metric{min-height:44px}#report button{width:44px;height:44px}#tuple summary{padding:7px 0}}
+@media(pointer:coarse){#metric,#direction,#sort{min-height:44px}#report button{width:44px;height:44px}#tuple summary{padding:7px 0}}
 .tabs{border-bottom:1px solid var(--line);gap:24px}
 .tabs a{color:var(--soft);padding:16px 0 11px;font-weight:600;border-bottom:3px solid transparent}
 .tabs a[aria-current=page]{color:var(--teal);border-color:currentColor}
@@ -97,7 +104,7 @@ input[type=checkbox]{accent-color:var(--teal)}
 .status,.meta,.note,.pager{font-size:13px;color:var(--soft)}
 .status{padding:14px 0}
 .pager{margin-left:auto;gap:13px}
-.pager select{padding:4px}
+#sort,.pager select{padding:4px}
 #bottom{justify-content:center;margin:20px}
 #messages{border:1px solid var(--line);border-radius:11px;background:var(--surface);overflow:clip}
 #messages>*+*{border-top:1px solid var(--line)}
@@ -130,12 +137,15 @@ footer{font-size:13px}
   .columns{display:none}.thread>div:first-child{grid-column:1/-1}
   .latest{display:flex;flex-wrap:wrap;gap:7px;grid-column:1;grid-row:2;align-items:center}.latest time{margin:0}
   .replies{font-size:12px;color:var(--soft)}.replies::after{content:" replies"}
+  .replies.single::after{content:" reply"}
   #search{flex-basis:100%}#picker,#topic{flex:1}input,select{font-size:16px}
   .pager select{font-size:13px}.status .pager{margin-left:0}
   .tabs{gap:14px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
   article{padding:13px;scroll-margin-top:105px}
   #name{order:1;border:0;padding:0;flex-basis:100%}
-  #report-info strong{flex-basis:100%}
+  #legend{justify-content:center}
+  #zone{margin:0;flex-basis:100%;text-align:center}
+  #report-info .candidate{flex-basis:100%}
 }
 @media(min-width:366px) and (max-width:525px){
   .reading>div{display:grid;text-align:right}
@@ -146,8 +156,11 @@ footer{font-size:13px}
 <body>
 <header><div class="shell">
   <div class="line">
-    <svg aria-hidden="true" class="mark" viewBox="0 0 35 22" width="30" height="24" fill="currentColor"><path d="M0 20l9-18h6L6 20z" opacity=".55"/><path d="M11 20l9-18h6l-9 18z"/><path d="M22 20l6-12h6l-6 12z" opacity=".8"/></svg>
-    <strong>slop-swarm</strong><h1 id="name"></h1><span id="live" role="status">Connecting…</span>
+    <a href="#" class="home" id="home" title="Back to all threads" aria-label="slop-swarm home">
+      <svg aria-hidden="true" class="mark" viewBox="0 0 35 22" width="30" height="24" fill="currentColor"><path d="M0 20l9-18h6L6 20z" opacity=".55"/><path d="M11 20l9-18h6l-9 18z"/><path d="M22 20l6-12h6l-6 12z" opacity=".8"/></svg>
+      <strong>slop-swarm</strong>
+    </a>
+    <h1 id="name"><a href="#" class="home" title="Back to all threads"></a></h1><span id="live" role="status">Connecting…</span>
     <button id="theme" value="auto">◐ System</button>
   </div>
   <section id="progress" aria-label="Reported progress" hidden>
@@ -155,14 +168,19 @@ footer{font-size:13px}
       <select id="metric" aria-label="Metric to plot"></select><strong id="only"></strong>
       <div aria-live="polite"><strong id="value"></strong> <span id="delta"></span></div>
     </div>
-    <div class="chart">
+    <p id="noBars" role="status" hidden>No values for this metric from the selected agents.</p>
+    <div id="chart" class="chart">
       <div id="scale" aria-hidden="true"></div>
       <div id="scroll">
         <div id="plot"><div id="grid" aria-hidden="true"></div><div id="bars" role="group" aria-label="Select a report"></div></div>
         <div id="ticks" aria-hidden="true"></div>
       </div>
     </div>
-    <div id="zone"></div>
+    <div id="legend" class="line">
+      <span class="best" title="Improved on every earlier value for this metric across all agents">New best</span>
+      <button id="direction"></button>
+      <span id="zone"></span>
+    </div>
   </section>
 </div></header>
 <main class="shell">
@@ -171,8 +189,8 @@ footer{font-size:13px}
     <div class="line">
       <div id="report-info" class="meta" aria-live="polite"></div>
       <div class="end">
-        <button id="prev" aria-label="Previous report">←</button>
-        <button id="next" aria-label="Next report">→</button>
+        <button id="prev" aria-label="Previous bar" aria-keyshortcuts="ArrowLeft">←</button>
+        <button id="next" aria-label="Next bar" aria-keyshortcuts="ArrowRight">→</button>
       </div>
     </div>
     <details id="tuple"><summary>All metrics</summary><dl id="values"></dl></details>
@@ -191,7 +209,13 @@ footer{font-size:13px}
       </details>
       <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
     </div>
-    <div class="line status"><span id="results" aria-live="polite"></span><a id="reset" hidden>Clear filters</a>
+    <div class="line status">
+      <span id="results" aria-live="polite"></span>
+      <select id="sort" aria-label="Thread order">
+        <option value="">Latest activity</option>
+        <option value="active">Most active</option>
+      </select>
+      <a id="reset" hidden>Clear filters</a>
       <nav class="pager" id="top" aria-label="Pages"></nav>
     </div>
   </div>
@@ -272,17 +296,23 @@ const target = id => url({post:id});
 const ref = id => link(target(id), "#" + id, "ref");
 
 // Keep each post intact. The first report picks the default, independent of filters.
-const reports = [], metrics = new Map(), metric = $("metric");
-let baseline, visible = [], selected, follow = true, plottedRange;
+const reports = [], metrics = new Map(), goals = new Map(), metric = $("metric");
+let baseline, visible = [], selected, follow = true, plottedRange, plottedGoal;
 function record(p) {
   if (!p.progress) return "";
   p.values = new Map(p.progress.metrics);
+  // Record both kinds of strict improvement in post order, before filtering or rounding.
+  p.records = new Map();
   for (const [name, value] of p.values) {
+    if (!goals.has(name) && Object.hasOwn(p.progress.goals ?? {}, name)) {
+      goals.set(name, p.progress.goals[name]);
+    }
     const range = metrics.get(name);
     if (!range) {
       metric.add(new Option(name, name));
       metrics.set(name, {lo:value, hi:value});
     } else if (value < range.lo || value > range.hi) {
+      p.records.set(name, value < range.lo ? "min" : "max");
       metrics.set(name, {lo:Math.min(range.lo, value), hi:Math.max(range.hi, value)});
     }
   }
@@ -290,6 +320,13 @@ function record(p) {
   if (!p.reply_to && p.topic === "baseline" && !baseline) baseline = p;
   return reportText(p, true);
 }
+function chartGoal(name) {
+  if (goals.has(name)) return goals.get(name);
+  // Older tuples carry no direction. Prefer lower for time and size, higher otherwise.
+  const lower = /(?:^|[\s_(])(?:time|latency|duration|size|[munµμ]?s|secs?|seconds?|bytes?|[kmg]i?b)\)?$/i;
+  return lower.test(name) ? "min" : "max";
+}
+const newBest = p => p.records.get(metric.value) === plottedGoal;
 function reportText(p, exact = false) {
   const fields = p.progress.metrics.map(([k,v]) => k + "=" + (exact ? v : measurement(v,k)));
   return [p.progress.candidate, ...fields].join(" · ");
@@ -301,7 +338,6 @@ function number(n, digits) {
   });
 }
 function measurement(n, name = metric.value) {
-  if (n === undefined) return "Unreported";
   if (Number.isSafeInteger(n)) return n.toLocaleString();
   const {lo, hi} = metrics.get(name);
   // Resolve roughly a thousandth of the observed spread. For a single or
@@ -319,14 +355,22 @@ function selectReport(i) {
   $("value").textContent = measurement(val);
   $("delta").textContent = p === baseline ? "Baseline" : !Number.isFinite(change) ? "" :
     (change > 0 ? "+" : "") + measurement(change) + " vs baseline";
-  $("report-info").replaceChildren(el("strong","",p.progress.candidate), ref(p.id), by(p.author), stamp(p));
+  const candidate = el("div","meta candidate");
+  candidate.append(el("strong","",p.progress.candidate));
+  if (newBest(p)) candidate.append(el("span","best","New best"));
+  $("report-info").replaceChildren(candidate, ref(p.id), by(p.author), stamp(p));
   $("prev").disabled = i === 0;
   $("next").disabled = follow;
   $("values").replaceChildren();
   for (const [name, value] of p.values) $("values").append(el("dt","",name), el("dd","num",measurement(value,name)));
   const area = $("bars"), button = area.children[i];
-  area.querySelector("[aria-pressed=true]")?.setAttribute("aria-pressed","false");
+  const previous = area.querySelector("[aria-pressed=true]");
+  if (previous) {
+    previous.setAttribute("aria-pressed","false");
+    previous.tabIndex = -1;
+  }
   button.setAttribute("aria-pressed","true");
+  button.tabIndex = 0;
   const box = $("scroll"), x = button.offsetLeft + parseFloat(button.style.getPropertyValue("--x"));
   if (x < box.scrollLeft + 25 || x > box.scrollLeft + box.clientWidth - 25) {
     box.scrollLeft = x - box.clientWidth / 2;
@@ -337,9 +381,12 @@ $("next").onclick = () => selectReport(visible.indexOf(selected)+1);
 
 function plotValues() {
   plottedRange = metrics.get(metric.value);
+  plottedGoal = chartGoal(metric.value);
+  $("direction").textContent = plottedGoal === "min" ? "↓ Lower is better" : "↑ Higher is better";
+  $("direction").title = "Reverse the direction for " + metric.value;
   let lo = 0, hi = 0;
   for (const p of visible) {
-    const v = p.values.get(metric.value) ?? 0;
+    const v = p.values.get(metric.value);
     lo = Math.min(lo,v); hi = Math.max(hi,v);
   }
   // Use rounded ticks and include zero, even for negative or constant values.
@@ -361,26 +408,27 @@ function plotValues() {
   $("scale").style.width = chars+"ch";
   const buttons = document.createDocumentFragment();
   visible.forEach((p,i) => {
-    const v = p.values.get(metric.value), b = el("button");
+    const v = p.values.get(metric.value), best = newBest(p), b = el("button", best ? "record" : "");
     b.title = "#" + p.id + " · " + p.progress.candidate + " · " + p.author + " · " +
-      new Date(p.timestamp).toLocaleString() + " · " + metric.value + " " + measurement(v);
+      new Date(p.timestamp).toLocaleString() + (best ? " · New best · " : " · ") + metric.value + " " + measurement(v);
     b.setAttribute("aria-label", b.title);
     b.setAttribute("aria-pressed","false");
+    b.tabIndex = -1;
     b.onclick = () => selectReport(i);
-    if (v !== undefined) {
-      const mark = el("span");
-      mark.style.bottom = "min(calc(100% - 2px), " + Math.min(y(0),y(v)) + "%)";
-      mark.style.height = Math.abs(y(v)-y(0))+"%";
-      b.append(mark);
-    }
+    const mark = el("span");
+    mark.style.bottom = "min(calc(100% - 2px), " + Math.min(y(0),y(v)) + "%)";
+    mark.style.height = Math.abs(y(v)-y(0))+"%";
+    b.append(mark);
     buttons.append(b);
   });
+  const focused = $("bars").contains(document.activeElement);
   $("bars").replaceChildren(buttons);
   positionReports();
+  if (focused) $("bars").querySelector("[aria-pressed=true]").focus({preventScroll:true});
 }
 
 function positionReports() {
-  if ($("progress").hidden) return;
+  if ($("progress").hidden || !visible.length) return;
   const times = visible.map(p => Date.parse(p.timestamp));
   const start = times[0], end = last(times);
   const multiDay = new Date(start).toDateString() !== new Date(end).toDateString();
@@ -424,23 +472,35 @@ function positionReports() {
   });
   const zone = clock.resolvedOptions().timeZone;
   $("zone").textContent = "Local time · " + zone + (spread ? " · Close reports spaced apart" : "");
-  selectReport(follow || !visible.includes(selected) ? n-1 : visible.indexOf(selected));
+  selectReport(follow ? n-1 : Math.max(0, visible.findLastIndex(p => p.id <= selected.id)));
 }
-metric.onchange = plotValues;
+metric.onchange = () => showProgress(params.getAll("agent"));
+$("direction").onclick = () => {
+  goals.set(metric.value, plottedGoal === "min" ? "max" : "min");
+  plotValues();
+};
 new ResizeObserver(positionReports).observe($("scroll"));
 
 function showProgress(names) {
   const matching = reports.filter(p => !names.length || names.includes(p.author));
-  const same = visible.length === matching.length && visible.every((p,i) => p === matching[i]);
-  visible = matching;
-  $("progress").hidden = $("report").hidden = !visible.length;
-  if (!visible.length) return;
+  const bars = matching.filter(p => p.values.has(metric.value));
+  const same = visible.length === bars.length && visible.every((p,i) => p === bars[i]);
+  visible = bars;
+  $("progress").hidden = !matching.length;
+  $("chart").hidden = $("legend").hidden = $("report").hidden = !bars.length;
+  $("noBars").hidden = !!bars.length;
   metric.hidden = $("tuple").hidden = metrics.size === 1;
   $("only").hidden = !metric.hidden;
   $("only").textContent = metric.value;
+  if (!bars.length) {
+    $("bars").replaceChildren();
+    $("value").textContent = $("delta").textContent = "";
+    return;
+  }
   // Don't replace focused bars on ordinary discussion updates.
-  if (same && plottedRange === metrics.get(metric.value)) selectReport(visible.indexOf(selected));
-  else plotValues();
+  if (same && plottedRange === metrics.get(metric.value) && plottedGoal === chartGoal(metric.value)) {
+    selectReport(follow ? bars.length-1 : visible.indexOf(selected));
+  } else plotValues();
 }
 
 // Board content is untrusted text. Only references to local posts become links.
@@ -480,7 +540,9 @@ function preview(match) {
   const latest = el("div", "latest"), meta = el("div", "meta");
   meta.append(by(newest.author), ref(newest.id));
   latest.append(meta, stamp(newest));
-  item.append(summary, el("div","replies num",fmt(group.length - 1)), latest);
+  const replies = el("div","replies num",fmt(group.length - 1));
+  if (group.length === 2) replies.classList.add("single");
+  item.append(summary, replies, latest);
   return item;
 }
 function pager(id, page, pages) {
@@ -536,6 +598,10 @@ function showList(view) {
   const match = p => (!names.length || names.includes(p.author)) &&
     (!topic || p.topic === topic) && words.every(word => p.search.includes(word));
   const feed = view === "feed", submissions = Array.from(threads.values()).filter(t => t[0].topic === "submission");
+  const active = params.get("sort") === "active";
+  $("sort").hidden = feed;
+  $("sort").value = active ? "active" : "";
+  $("sort").title = active ? "Most replies first, then latest activity" : "Latest activity first";
   const counts = {threads:threads.size, feed:posts.size, submissions:submissions.length};
   $("tabs").replaceChildren();
   for (const [key, label] of Object.entries(views)) {
@@ -550,14 +616,14 @@ function showList(view) {
   else {
     // Keep the sort key independent of which participant matched the filters.
     const groups = view === "submissions" ? submissions : Array.from(threads.values());
-    groups.sort((a, b) => last(b).id - last(a).id);
+    groups.sort((a, b) => (active ? b.length - a.length : 0) || last(b).id - last(a).id);
     rows = groups.map(t => names.length || q ? t.findLast(match) : t.find(match)).filter(Boolean);
   }
   const pages = Math.ceil(rows.length / pageSize);
   const page = Math.max(1, Math.min(parseInt(params.get("page"), 10) || 1, pages));
   const noun = feed ? "post" : "thread";
   $("results").textContent = fmt(rows.length) + " " + noun + (rows.length === 1 ? "" : "s") +
-    (feed ? " · Newest first" : " · Latest activity first");
+    (feed ? " · Newest first" : "");
   pager("top", page, pages);
   pager("bottom", page, pages);
   list.replaceChildren();
@@ -609,6 +675,7 @@ function filter(diff) {
 }
 $("search").oninput = () => filter({q:$("search").value});
 $("topic").onchange = () => filter({topic:$("topic").value});
+$("sort").onchange = () => filter({sort:$("sort").value});
 $("find").oninput = filterNames;
 $("agents").onchange = () => filter({agent:Array.from($("agents").querySelectorAll(":checked"), box=>box.value)});
 $("clearAgents").onclick = () => filter({agent:null});
@@ -618,16 +685,28 @@ picker.ontoggle = () => {
 document.addEventListener("click", e => {
   if (!picker.contains(e.target)) picker.open = false;
   const a = e.target.closest("a");
+  if (a?.classList.contains("home") && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+    follow = true;
+    metric.selectedIndex = 0;
+    if (!location.hash) draw();
+  }
   if (a && a.href === location.href && params.has("post")) $("post-" + params.get("post")).scrollIntoView();
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && picker.open) { picker.open = false; $("chosen").focus(); }
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+      (e.key !== "ArrowLeft" && e.key !== "ArrowRight") || picker.open || $("report").hidden) return;
+  const focus = document.activeElement;
+  if (focus !== document.body && !focus.closest("#scroll, #report, #direction")) return;
+  e.preventDefault();
+  $(e.key === "ArrowLeft" ? "prev" : "next").click();
+  if ($("bars").contains(focus)) $("bars").querySelector("[aria-pressed=true]").focus({preventScroll:true});
 });
 window.onhashchange = () => { picker.open = false; window.scrollTo(0,0); draw(); };
 $("updates").onclick = () => { window.scrollTo(0,0); filter({}); };
 
 function ingest(data) {
-  $("name").textContent = data.name;
+  $("name").firstChild.textContent = data.name;
   document.title = data.name + " · slop-swarm";
   for (const p of data.posts) {
     p.summary = record(p);

@@ -18,8 +18,16 @@ HERE = Path(__file__).resolve().parent
 BATCH = 500
 
 
-def updates(db, after, archive, limit=BATCH):
-    name = db.parent.parent.name if db.parent.name == "harness" else db.parent.name
+def board_name(db):
+    window = db.parent / "window.json"
+    if window.is_file():
+        state = json.loads(window.read_text(encoding="utf-8"))
+        if isinstance(state, dict) and state.get("name"):
+            return state["name"]
+    return db.parent.parent.name if db.parent.name == "harness" else db.parent.name
+
+
+def updates(db, after, archive, name, limit=BATCH):
     data = {"name": name, "archive": archive, "posts": [], "more": False}
     if not after and not db.exists() and (db.parent / "window.json").is_file():
         return data  # Prepared, no posts yet.
@@ -43,7 +51,7 @@ def document(snapshot=None):
     return page.replace("@DATA@", data)
 
 
-def serve(db, port, archive):
+def serve(db, port, archive, name):
     prefix = "/" + secrets.token_urlsafe(18) + "/"
     page = document()
 
@@ -82,7 +90,7 @@ def serve(db, port, archive):
                     self.send_error(400)
                     return
                 try:
-                    data = updates(db, after, archive)
+                    data = updates(db, after, archive, name)
                 except sqlite3.Error:
                     self.send_error(503, "Board unavailable")
                     return
@@ -137,11 +145,12 @@ def main():
         parser.error("invalid port")
     os.umask(0o077)
     try:
+        name = board_name(db)
         if args.dump is None:
-            serve(db, args.port, args.archive)
+            serve(db, args.port, args.archive, name)
         else:
             # A single SELECT captures all committed posts at the same instant.
-            page = document(updates(db, 0, args.archive, limit=-1))
+            page = document(updates(db, 0, args.archive, name, limit=-1))
             if args.dump == "-":
                 sys.stdout.buffer.write(page.encode())
             else:

@@ -34,10 +34,10 @@ Reuse the suite or host lock and its queue when available. When sharing a mutabl
 ## Prepare before the clock starts
 
 1. Summarize the resolved brief privately. Check workspace instructions, available worker slots, shared filesystem, Git permissions, Python 3, flock, disk, tools and inputs. If the requested count, resources or isolation are unavailable, resolve the blocker or ask. Never silently shrink the fleet or substitute sequential batches.
-2. With `S` the absolute directory containing this SKILL.md, run the following. Append `--root "$parent"` for an override and `--lock "$lock"` for an existing suite or host lock. The queue otherwise uses a private `compute.lock`.
+2. Set `S` to the absolute directory containing this SKILL.md. Use the requested board name or derive a short lowercase, hyphenated `slug` from the workload and goal, e.g. `parser-bug-fixes`. Append `--root "$parent"` for an override and `--lock "$lock"` for an existing suite or host lock. The queue otherwise uses a private `compute.lock`.
    ```sh
    umask 077
-   R=$(python3 "$S/scripts/swarm.py" prepare --agents "$count" --seconds "$seconds") || exit 1
+   R=$(python3 "$S/scripts/swarm.py" prepare --name "$slug" --agents "$count" --seconds "$seconds") || exit 1
    python3 "$R/swarm.py" status
    ```
    When concurrent capacity is unknown or launch calls block, append `--arrival-timeout 300` to `prepare`. Adjust for expected launch delays. If a ready worker waits that long for peers, the run closes and names the missing workers on the board. Report the shortfall and ask before retrying with fewer workers.
@@ -48,12 +48,12 @@ Reuse the suite or host lock and its queue when available. When sharing a mutabl
 
 ## Track and view progress
 
-For numeric goals, attach an ordered tuple to the first `baseline` post with `--progress baseline NAME=NUMBER [NAME=NUMBER ...]`. Use the same metric names, units and evaluation settings in the brief and submissions. The first metric in the first report is the default chart. Workers may add metrics or calculate aggregates. Document their meaning and keep incomparable measurements under different names. The chart shows reported values. Apply the agreed acceptance criteria during verification.
+For numeric goals, attach an ordered tuple to the first `baseline` post. Declare the directions once, e.g. `--progress baseline gcc_ms=120 clang_ms=98 fixed=4 --minimize gcc_ms clang_ms --maximize fixed`. The first metric is the default chart. Reuse names, units and evaluation settings. Workers may add metrics or aggregates. Document their meaning and keep incomparable measurements under different names. Mint bars mark strict improvements over all earlier reports of the selected metric. Apply the agreed acceptance criteria separately during verification.
 
 Share the resolved command privately. Start the server only on request.
 
-- Run `python3 "$R/serve_board.py"` and open the printed URL locally. Select a metric, tap a bar or filter by **All agents**. Ctrl+C stops the viewer.
-- For older runs without the viewer, run `python3 "$S/scripts/serve_board.py" "$R"`.
+- Run `python3 "$R/serve_board.py"` and open the printed URL locally. Tap a bar or use ←/→. Tap the direction to reverse it. Filter by **All agents** or sort threads by **Most active** (reply count). Ctrl+C stops the viewer.
+- Keep `window.json` beside the database to preserve the board name. You can also run `python3 "$S/scripts/serve_board.py" "$R"`.
 - Add `--dump board.html` to export a private offline copy and exit. Use `--archive` only for a finished SQLite snapshot.
 
 ## Launch and monitor

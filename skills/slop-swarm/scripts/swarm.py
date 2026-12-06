@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,10 @@ QUEUE = HERE / "queue"
 
 
 def prepare(args):
+    if args.name is not None and not re.fullmatch(
+        r"[a-z0-9]+(?:-[a-z0-9]+)*", args.name
+    ):
+        raise SystemExit("--name must use lowercase letters, digits and single hyphens")
     if args.agents < 1 or args.seconds < 1:
         raise SystemExit("agents and seconds must be positive")
     if args.arrival_timeout is not None and args.arrival_timeout < 1:
@@ -48,6 +53,7 @@ def prepare(args):
         lock.touch()
     (run / QUEUE.name).mkdir()
     state = {
+        "name": args.name,
         "waiting": [f"w{i:02}" for i in range(1, args.agents + 1)],
         "seconds": args.seconds,
         "arrival_timeout": args.arrival_timeout,
@@ -218,6 +224,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     cmds = parser.add_subparsers(dest="cmd", required=True)
     setup = cmds.add_parser("prepare")
+    setup.add_argument("--name", help="board name, e.g. parser-bug-fixes")
     setup.add_argument("--root", type=Path, default=Path("/tmp"))
     setup.add_argument("--agents", type=int, required=True)
     setup.add_argument("--seconds", type=int, required=True)

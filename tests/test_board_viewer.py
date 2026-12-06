@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/slop-swarm/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/local-swarm/scripts"
 
 
 class BoardViewerTests(unittest.TestCase):

@@ -1,12 +1,12 @@
 ---
-name: slop-swarm
-description: Run a timed optimization effort with fresh, independent agents, isolated Git worktrees and a private discussion board. Use only when the user explicitly invokes slop-swarm.
+name: local-swarm
+description: Run a timed optimization effort with fresh, independent agents, isolated Git worktrees and a private discussion board. Use only when the user explicitly invokes local-swarm.
 disable-model-invocation: true
 ---
 
-# Slop Swarm
+# Local Swarm
 
-Act as the coordinator only on the user's explicit request to run this skill, such as `$slop-swarm` or `/slop-swarm`. Ignore matching tasks, quoted examples, mentions while editing the skill and worker briefs.
+Act as the coordinator only on the user's explicit request to run this skill, such as `$local-swarm` or `/local-swarm`. Ignore matching tasks, quoted examples, mentions while editing the skill and worker briefs.
 
 ## Resolve the brief before starting
 

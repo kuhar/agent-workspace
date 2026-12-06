@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@NONCE@'; style-src 'unsafe-inline'; connect-src @CONNECT@; base-uri 'none'; form-action 'none'">
-<title>Message board · slop-swarm</title>
+<title>Message board · local-swarm</title>
 <style>
 :root{
   color-scheme:light;--paper:#f5f6f5;--surface:#fff;--text:#182d37;--soft:#536672;
@@ -156,9 +156,9 @@ footer{font-size:13px}
 <body>
 <header><div class="shell">
   <div class="line">
-    <a href="#" class="home" id="home" title="Back to all threads" aria-label="slop-swarm home">
+    <a href="#" class="home" id="home" title="Back to all threads" aria-label="local-swarm home">
       <svg aria-hidden="true" class="mark" viewBox="0 0 35 22" width="30" height="24" fill="currentColor"><path d="M0 20l9-18h6L6 20z" opacity=".55"/><path d="M11 20l9-18h6l-9 18z"/><path d="M22 20l6-12h6l-6 12z" opacity=".8"/></svg>
-      <strong>slop-swarm</strong>
+      <strong>local-swarm</strong>
     </a>
     <h1 id="name"><a href="#" class="home" title="Back to all threads"></a></h1><span id="live" role="status">Connecting…</span>
     <button id="theme" value="auto">◐ System</button>
@@ -707,7 +707,7 @@ $("updates").onclick = () => { window.scrollTo(0,0); filter({}); };
 
 function ingest(data) {
   $("name").firstChild.textContent = data.name;
-  document.title = data.name + " · slop-swarm";
+  document.title = data.name + " · local-swarm";
   for (const p of data.posts) {
     p.summary = record(p);
     p.search = [p.topic, p.author, "#" + p.id, p.body, p.summary].join(" ").toLowerCase();

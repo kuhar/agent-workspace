@@ -32,7 +32,7 @@ def prepare(args):
     root = args.root.expanduser().resolve(strict=True)
     if args.lock and not args.lock.is_file():
         raise SystemExit("--lock must name an existing shared lock file")
-    run = Path(tempfile.mkdtemp(prefix="slop-swarm.", dir=root))
+    run = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
     for name in (
         "board.py",
         "swarm.py",

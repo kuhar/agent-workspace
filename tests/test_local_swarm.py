@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[1] / "skills/slop-swarm"
+SKILL = Path(__file__).resolve().parents[1] / "skills/local-swarm"
 SCRIPT = SKILL / "scripts/swarm.py"
 
 

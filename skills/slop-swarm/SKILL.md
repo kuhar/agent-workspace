@@ -1,11 +1,12 @@
 ---
 name: slop-swarm
-description: Run a timed optimization effort with fresh, independent agents, isolated Git worktrees and a private discussion board. Use only when the user explicitly invokes $slop-swarm.
+description: Run a timed optimization effort with fresh, independent agents, isolated Git worktrees and a private discussion board. Use only when the user explicitly invokes slop-swarm.
+disable-model-invocation: true
 ---
 
 # Slop Swarm
 
-Act as the coordinator only on the user's explicit request to run this skill. A matching task, a quoted example, a mention while editing the skill, or a worker brief is not an invocation.
+Act as the coordinator only on the user's explicit request to run this skill, such as `$slop-swarm` or `/slop-swarm`. Ignore matching tasks, quoted examples, mentions while editing the skill and worker briefs.
 
 ## Resolve the brief before starting
 
@@ -39,6 +40,8 @@ Reuse the suite or host lock and its queue when available. When sharing a mutabl
    R=$(python3 "$S/scripts/swarm.py" prepare --agents "$count" --seconds "$seconds") || exit 1
    python3 "$R/swarm.py" status
    ```
+   When concurrent capacity is unknown or launch calls block, append `--arrival-timeout 300` to `prepare`. Adjust for expected launch delays. If a ready worker waits that long for peers, the run closes and names the missing workers on the board. Report the shortfall and ask before retrying with fewer workers.
+
    Preparation creates a unique mode-0700 directory and tests a disposable board from two working directories there. Use the **copies** under `R` for every subsequent command. The database lives beside the real board script. Never symlink it, run the installed board directly, or copy another run's database.
 3. Prepare a clean baseline tree and one separate worktree per name in `status.waiting` (`w01`, `w02`, …) at the pinned SHA under `R`. Use `git worktree add --detach` with a common object store so workers can cherry-pick by SHA. A private local clone under `R` avoids writes to the source Git metadata. For a specified source snapshot without Git, commit only the agreed files to a private repo there to pin the base. Use sparse trees or compatible build caches for large projects. Protect user changes.
 4. Measure the full baseline and every guard before spawning. Save raw samples, correctness evidence, commands and settings. Post the baseline and evidence paths on the board. Stop for unresolved setup or baseline failures. For serialized jobs outside the window use `flock -x "$lock" COMMAND ...` with the absolute `lock` from status. If the harness itself acquires that flock, use its queue directly. Never nest the same lock.
@@ -57,7 +60,9 @@ Share the resolved command privately. Start the server only on request.
 
 Write one common brief at `$R/brief`. Include every resolved requirement, absolute run path, worker path pattern, baseline, reproducible commands, workspace rules, and the [worker instructions](references/worker.md). Supply working paths and commands for any harness that takes the lock itself. Do not include a skill invocation.
 
-Launch the exact number of fresh subagents with no inherited conversation (`fork_turns="none"` where available). Give each the same prompt to read and follow that brief, with its worker name as task name. Only identity and worktree location may differ. Launch everyone before waiting. The last distinct `ready` automatically starts the shared clock. Setup, baseline and final verification are outside the window.
+Launch the exact number of fresh subagents. Give each the same prompt to read and follow that brief, with its `wNN` name and absolute worktree path. Only these two fields may differ. Launch everyone before waiting. The last distinct `ready` automatically starts the shared clock. Setup, baseline and final verification are outside the window.
+
+Use the harness's native, writable general-purpose workers without inherited conversation. Inherit the selected model and effort unless the user specifies otherwise. Use `fork_turns="none"` and set the task name to the worker name where supported. For a `Task` tool, issue all calls in the same turn. Use background tasks when available so you can monitor arrivals. Keep the parent session open until all workers return. Do not launch extra agents to probe capacity.
 
 Keep the full window open. Check `python3 "$R/swarm.py" status`, worker health, board activity, host load, memory and disk. Inspect `python3 "$R/swarm.py" queue` or the harness queue for contention. Watch for stalled arrivals. Fix infrastructure and interruptions, resume interrupted workers in place without resetting the clock, and disclose any shortfall. Use the board for all coordination. Do not assign roles, direct experiments, take over worker benchmarks or choose combinations. Give the user concise private progress updates. Schedule a wake-up by the deadline.
 

@@ -22,6 +22,8 @@ QUEUE = HERE / "queue"
 def prepare(args):
     if args.agents < 1 or args.seconds < 1:
         raise SystemExit("agents and seconds must be positive")
+    if args.arrival_timeout is not None and args.arrival_timeout < 1:
+        raise SystemExit("arrival timeout must be positive")
     root = args.root.expanduser().resolve(strict=True)
     if args.lock and not args.lock.is_file():
         raise SystemExit("--lock must name an existing shared lock file")
@@ -48,6 +50,7 @@ def prepare(args):
     state = {
         "waiting": [f"w{i:02}" for i in range(1, args.agents + 1)],
         "seconds": args.seconds,
+        "arrival_timeout": args.arrival_timeout,
         "lock": str(lock),
         "start": None,
         "deadline": None,
@@ -85,18 +88,23 @@ def post(author, topic, body):
     )
 
 
-def update(name):
+def update(name, timed_out=False):
     # Use a stable lock inode. Readers see either complete version via replace.
     with (HERE / "window.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read()
+        if timed_out and state["start"] is not None:
+            return state  # The last arrival won the lock.
         if state["closed"]:
             raise SystemExit("exploration closed")
         if name is None:
             state["closed"] = True
             if state["deadline"] is not None:
                 state["deadline"] = min(state["deadline"], time.time())
-            post("coordinator", "stop", "Exploration closed. Release your slot.")
+            reason = "Exploration closed."
+            if timed_out:
+                reason = f"Arrival timeout waiting for {', '.join(state['waiting'])}."
+            post("coordinator", "stop", reason + " Release your slot.")
         else:
             if name not in state["waiting"]:
                 raise SystemExit("unknown or already ready worker")
@@ -109,11 +117,20 @@ def update(name):
         tmp = STATE.with_suffix(".tmp")
         tmp.write_text(json.dumps(state))
         tmp.replace(STATE)
-    if name is not None:
-        while state["start"] is None and not state["closed"]:
-            time.sleep(0.5)
-            state = read()
-        require_open(state)
+    return state
+
+
+def ready(name):
+    state = update(name)
+    timeout = state.get("arrival_timeout")
+    since = time.monotonic()
+    while state["start"] is None and not state["closed"]:
+        if timeout and time.monotonic() - since >= timeout:
+            state = update(None, timed_out=True)
+            break
+        time.sleep(0.5)
+        state = read()
+    require_open(state)
     status(state)
 
 
@@ -204,6 +221,12 @@ def main():
     setup.add_argument("--root", type=Path, default=Path("/tmp"))
     setup.add_argument("--agents", type=int, required=True)
     setup.add_argument("--seconds", type=int, required=True)
+    setup.add_argument(
+        "--arrival-timeout",
+        type=int,
+        metavar="SECONDS",
+        help="close if a ready worker waits this long for its peers",
+    )
     setup.add_argument("--lock", type=Path)
     cmds.add_parser("ready").add_argument("name")
     cmds.add_parser("status")
@@ -225,8 +248,10 @@ def main():
         print(json.dumps(jobs, separators=(",", ":")))
     elif args.cmd == "locked":
         sys.exit(locked(args.command, args.label))
+    elif args.cmd == "ready":
+        ready(args.name)
     else:
-        update(args.name if args.cmd == "ready" else None)
+        status(update(None))
 
 
 if __name__ == "__main__":

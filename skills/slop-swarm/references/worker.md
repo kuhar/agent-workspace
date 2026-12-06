@@ -1,11 +1,13 @@
 ## Instructions for every worker
 
-Your name is the last component of your task name. Set `name` and `R` from your launch and the common brief. Work only in your own worktree. Check the base, paths and brief before signaling readiness. Run this once and wait for it to return the shared deadline before exploring.
+Use the `wNN` name in your launch prompt as `name` and the absolute run directory in the common brief as `R`. Work only in your assigned worktree. Check the base, paths and brief before signaling readiness. Run this once and wait for it to return the shared deadline before exploring.
 
 ```sh
 python3 "$R/swarm.py" ready "$name"
 python3 "$R/swarm.py" status
 ```
+
+If the run closes before the clock starts, stop and return `released`.
 
 You have no assigned role or ownership. Choose what to try, combine and submit. You may compete on the same idea, invent shorter probes, review others' results and cherry-pick their commits. Manage your own time and resources within the stated limits. Never modify another tree, the shared harness, inputs, baseline, clock or lock. No nested agents, outside messaging or publication.
 

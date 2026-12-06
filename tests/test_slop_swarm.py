@@ -1,4 +1,4 @@
-"""Test the shared window and compatibility with an existing exclusive flock."""
+"""Test explicit invocation, the shared window and the exclusive flock."""
 
 import fcntl
 import json
@@ -11,7 +11,16 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/slop-swarm/scripts/swarm.py"
+SKILL = Path(__file__).resolve().parents[1] / "skills/slop-swarm"
+SCRIPT = SKILL / "scripts/swarm.py"
+
+
+class InvocationTests(unittest.TestCase):
+    def test_explicit_only(self):
+        header = (SKILL / "SKILL.md").read_text().split("---", 2)[1]
+        self.assertIn("disable-model-invocation: true", header.splitlines())
+        policy = (SKILL / "agents/openai.yaml").read_text()
+        self.assertIn("policy:\n  allow_implicit_invocation: false", policy)
 
 
 class SwarmTests(unittest.TestCase):
@@ -22,7 +31,7 @@ class SwarmTests(unittest.TestCase):
         self.lock = self.root / "suite.lock"
         self.lock.touch()
 
-    def prepare(self, count, seconds):
+    def prepare(self, count, seconds, *options):
         result = subprocess.check_output(
             [
                 sys.executable,
@@ -36,6 +45,7 @@ class SwarmTests(unittest.TestCase):
                 self.root,
                 "--lock",
                 self.lock,
+                *options,
             ],
             text=True,
             timeout=30,
@@ -54,7 +64,7 @@ class SwarmTests(unittest.TestCase):
         )
 
     def test_barrier_lock_and_close(self):
-        self.prepare(2, 60)
+        self.prepare(2, 60, "--arrival-timeout", "10")
         self.assertNotEqual(self.call("locked", "true").returncode, 0)
         with ThreadPoolExecutor(1) as pool:
             first = pool.submit(self.call, "ready", "w01")
@@ -78,6 +88,26 @@ class SwarmTests(unittest.TestCase):
         self.call("locked", "true").check_returncode()
         self.call("close").check_returncode()
         self.assertNotEqual(self.call("locked", "true").returncode, 0)
+
+    def test_missing_worker_releases_peers_without_starting(self):
+        self.prepare(3, 60, "--arrival-timeout", "2")
+        with ThreadPoolExecutor(2) as pool:
+            workers = [pool.submit(self.call, "ready", w) for w in ("w01", "w02")]
+            for worker in workers:
+                self.assertNotEqual(worker.result().returncode, 0)
+        state = json.loads(self.call("status").stdout)
+        self.assertTrue(state["closed"])
+        self.assertIsNone(state["start"])
+        self.assertEqual(state["waiting"], ["w03"])
+        self.assertNotEqual(self.call("ready", "w03").returncode, 0)
+        feed = json.loads(
+            subprocess.check_output(
+                [sys.executable, self.path / "board.py", "feed", "--after", "0"]
+            )
+        )
+        stops = [p["body"] for p in feed["posts"] if p["topic"] == "stop"]
+        self.assertEqual(len(stops), 1)
+        self.assertIn("w03", stops[0])
 
     def test_waiter_cannot_run_past_deadline(self):
         self.prepare(1, 2)

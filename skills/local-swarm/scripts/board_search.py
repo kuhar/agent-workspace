@@ -2,9 +2,11 @@
 
 import re
 from decimal import Decimal
+from functools import cached_property
 
 QUERY = re.compile(
-    r'(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))'
+    r'(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))',
+    re.IGNORECASE,
 )
 REF = re.compile(r"(?<![\w/])#([1-9][0-9]*)\b", re.ASCII)
 WORD = re.compile("[a-z0-9]+")
@@ -34,8 +36,13 @@ def fields(p, issue, issues):
     }
     if issue:
         status = [issue["status"]]
-        if issue["status"] != "closed":
+        if issue["status"] in ("open", "in_progress"):
             status.append("blocked" if blocked(issue, issues) else "ready")
+        if "source_id" in issue:
+            key = issue["source_id"].lower()
+            if p["id"] == p["root"]:
+                result["id"].append(key)
+            result["thread"].append(key)
         result.update(
             status=status,
             type=[issue["issue_type"]],
@@ -56,7 +63,8 @@ def number(value):
 
 def document(p, issue):
     report = p.get("progress", {})
-    header = "\n".join([p["topic"], report.get("candidate", "")]).lower()
+    key = issue.get("source_id", "") if issue else ""
+    header = "\n".join([p["topic"], report.get("candidate", ""), key]).lower()
     text = "\n".join(
         [
             header,
@@ -112,16 +120,23 @@ def rank(p, header, text, terms, attrs, alternatives):
             if field in ("thread", "id"):
                 value = value.removeprefix("#")
             found = value in attrs.get(field, [])
-        elif re.fullmatch("#[0-9]+", value):
+        elif value.startswith("#") and re.fullmatch("#[0-9]+", value):
             key = value[1:]
-            own += key == str(p["id"])
+            own += not quote and key == str(p["id"])
             found = (
-                key in (str(p["id"]), str(p["reply_to"]))
-                or key in REF.findall(text)
-                or key == str(p.get("issue", {}).get("parent"))
-                or key in map(str, p.get("issue", {}).get("needs", []))
+                ((quote or not p.get("imported")) and key in REF.findall(text))
+                or not quote
+                and (
+                    key in (str(p["id"]), str(p["reply_to"]))
+                    or key == str(p.get("issue", {}).get("parent"))
+                    or key in map(str, p.get("issue", {}).get("needs", []))
+                )
             )
         else:
+            own += (
+                p["root"] == p["id"]
+                and p.get("issue", {}).get("source_id", "").lower() == value
+            )
             found = value in text
             if not found and not neg and bare:
                 fix = next((s for s in alternatives.get(bare, []) if s in text), None)
@@ -146,18 +161,42 @@ def rank(p, header, text, terms, attrs, alternatives):
     return score, fixes
 
 
-def search(posts, issues, query, allowed=None, names=()):
-    terms = QUERY.findall(query.lower())
-    docs = [(p, *document(p, issues.get(p["root"]))) for p in posts]
+class Index:
+    """One immutable feed cursor. Reuse normalized text between keystrokes."""
+
+    def __init__(self, posts, issues):
+        self.issues = issues
+        self.docs = [(p, *document(p, issues.get(p["root"]))) for p in posts]
+
+    @cached_property
+    def vocabulary(self):
+        return {
+            w for _, _, text in self.docs for w in WORD.findall(text) if len(w) >= 4
+        }
+
+
+def search(posts, issues, query, allowed=None):
+    return ranked(Index(posts, issues), query, allowed)
+
+
+def ranked(index, query, allowed=None, names=()):
+    parsed = QUERY.findall(query)
+    terms = [
+        tuple(x.lower() for x in t)
+        for i, t in enumerate(parsed)
+        if not (0 < i < len(parsed) - 1 and t == ("", "", "", "AND"))
+    ]
+    has_fields = any(t[1] for t in terms)
+    issues = index.issues
 
     def match(alternatives):
         hits = []
-        for p, header, text in docs:
+        for p, header, text in index.docs:
             if allowed is not None and p["root"] not in allowed:
                 continue
             if names and p["author"] not in names:
                 continue
-            attrs = fields(p, issues.get(p["root"]), issues)
+            attrs = fields(p, issues.get(p["root"]), issues) if has_fields else {}
             result = rank(p, header, text, terms, attrs, alternatives)
             if result is not None:
                 score, fixes = result
@@ -172,7 +211,7 @@ def search(posts, issues, query, allowed=None, names=()):
         return literal
     # Correct only unknown words, using the vocabulary of the whole board.
     # "stale" must not become "stable" just because another term didn't match.
-    vocab = {w for _, _, text in docs for w in WORD.findall(text) if len(w) >= 4}
+    vocab = index.vocabulary
     alternatives = {
         w: sorted(
             s

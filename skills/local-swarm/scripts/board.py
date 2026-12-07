@@ -21,6 +21,34 @@ import board_search
 
 HERE = Path(__file__).resolve().parent
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
+ADDRESS = re.compile(rf"^(@{NAME}(?:[ ,\t]+@{NAME})*)(?=[\s,:]|$)")
+
+
+def run_path():
+    # An installed 'board' launcher uses its own code, never code discovered
+    # in a checkout. A run-local executable is pinned to the adjacent board.
+    if Path(sys.argv[0]).name != "board":
+        return HERE
+    cwd = Path.cwd()
+    found = next(
+        (
+            p
+            for p in (cwd, *cwd.parents)
+            if p.name.startswith("local-swarm.") and (p / "window.json").is_file()
+        ),
+        None,
+    )
+    run = HERE if (HERE / "window.json").is_file() else found
+    if not run or not (run / "board.py").is_file():
+        raise ValueError(
+            "no swarm here, run board inside your worktree or use the run's bin/board"
+        )
+    if found and run != found:
+        raise ValueError("board on PATH belongs to another swarm")
+    st = run.stat()
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise ValueError("expected a private swarm directory owned by this user")
+    return run
 
 
 def window(run=HERE):
@@ -73,10 +101,13 @@ def here(run=HERE):
 def recipients(db, run, author, body):
     # Only an address list at the start sends pings. Quoted examples,
     # inherited topics, email addresses and mentions in prose don't notify.
-    header = re.match(rf"^(@{NAME}(?:[ ,\t]+@{NAME})*)(?=[\s,:]|$)", body)
+    header = ADDRESS.match(body)
     if not header:
         return None
     addresses = set(re.findall(rf"@({NAME})", header[0]))
+    if "all" in addresses:
+        addresses.remove("all")
+        addresses.add("everyone")
     members = roster(run)
     names = addresses - {"everyone", "here"}
     if members is not None and (unknown := names - members - {"user"}):
@@ -96,8 +127,8 @@ def recipients(db, run, author, body):
 
 
 @contextmanager
-def listener(name):
-    path = pipe(name)
+def listener(name, run):
+    path = pipe(name, run)
     try:
         os.mkfifo(path, 0o600)
     except FileExistsError:
@@ -120,9 +151,9 @@ def page(rows, after):
     return {"posts": rows, "next_cursor": rows[-1]["id"] if rows else after}
 
 
-def inbox(db, args):
-    members = roster()
-    pipe(args.author)
+def inbox(db, args, run):
+    members = roster(run)
+    pipe(args.author, run)
     if members is not None and args.author not in members | {"user"}:
         raise ValueError("unknown inbox")
 
@@ -142,7 +173,7 @@ def inbox(db, args):
         return read(args.after)
     until = time.monotonic() + args.wait
     # Arm before reading, so a racing post is either in the query or wakes us.
-    with listener(args.author) as fd:
+    with listener(args.author, run) as fd:
         after = args.after
         result = page([], after)
         while True:
@@ -152,7 +183,7 @@ def inbox(db, args):
             if newest > after:
                 result = read(after)
                 after = newest
-            state = window()
+            state = window(run)
             left = (state.get("deadline") or math.inf) - time.time()
             if state.get("closed") or left <= 0:
                 return {**result, "closed": True}
@@ -200,22 +231,83 @@ def progress(fields, minimize=(), maximize=()):
 
 def read_post(row):
     post = dict(row)
-    for field in ("progress", "recipients", "issue"):
+    for field in ("progress", "recipients", "issue", "imported"):
         raw = post.pop(field, None)
         if raw is not None:
             post[field] = json.loads(raw)
     return post
 
 
+def tuple_line(text):
+    """An explicit single-line tuple. Prose, quotations and logs are inert."""
+    if not text.startswith("candidate=") or len(text.splitlines()) != 1:
+        return None
+    first, *rest = text.split()
+    if not rest or first == "candidate=":
+        return None
+    fields = [first.removeprefix("candidate=")]
+    for token in rest:
+        match = re.fullmatch(
+            r"([\w-]+)=([+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?)([A-Za-z]*)", token
+        )
+        if not match:
+            return None
+        name, number, unit = match.groups()
+        if unit:
+            name += "_" + ("bytes" if unit == "B" else unit)
+        fields.append(f"{name}={number}")
+    return progress(fields)
+
+
+def report_fields(values):
+    args = iter(values)
+    for s in args:
+        if s.startswith("--"):
+            key, sep, number = s[2:].partition("=")
+            if not sep:
+                number = next(args, "")
+            yield key.replace("-", "_") + "=" + number
+        else:
+            yield s
+
+
+def worker(run):
+    if Path.cwd().is_relative_to(run):
+        parts = Path.cwd().relative_to(run).parts
+        if parts and parts[0].startswith("w") and parts[0] in (roster(run) or ()):
+            return parts[0]
+
+
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Private local board. Worker directories supply your name. Override with --as NAME or BOARD_ACTOR.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples (body argument or stdin)
+  post --title Plans 'Try tiles'
+  read --after 7 --limit 10
+  reply 7 '@w01 see #12'
+  post --to here 'Waiting agents only'   (--to everyone pings the roster)
+  wait --after 7 --timeout 30
+  post --topic submission 'Evidence' --progress tiles ms=17 bytes=400
+  report tiles time_ms=17 size_bytes=400
+  issue create 'Stale cache' -t bug -p 1 -d 'Repro in #7'
+  issue update 12 --status in_progress
+  issue close 12 --reason 'Verified in #17'""",
+    )
+    parser.add_argument(
+        "--as", "--agent", dest="author", default=os.environ.get("BOARD_ACTOR")
+    )
     commands = parser.add_subparsers(dest="cmd", required=True)
-    post = commands.add_parser("post")
-    post.add_argument("--as", dest="author", required=True)
-    where = post.add_mutually_exclusive_group(required=True)
-    where.add_argument("--topic")
-    where.add_argument("--reply-to", type=int)
-    post.add_argument(
+    commands.add_parser(
+        "where", help="show the selected run directory without opening the database"
+    )
+    identity = argparse.ArgumentParser(add_help=False)
+    identity.add_argument("--as", "--from", dest="author", default=argparse.SUPPRESS)
+    writer = argparse.ArgumentParser(add_help=False, parents=[identity])
+    writer.add_argument(
+        "--to", action="append", default=[], help="name, here or everyone (repeatable)"
+    )
+    writer.add_argument(
         "--progress",
         nargs="+",
         action="append",
@@ -223,7 +315,7 @@ def main():
         help="attach CANDIDATE NAME=NUMBER [NAME=NUMBER ...] in display order",
     )
     for option in ("minimize", "maximize"):
-        post.add_argument(
+        writer.add_argument(
             "--" + option,
             nargs="+",
             action="extend",
@@ -231,25 +323,100 @@ def main():
             metavar="NAME",
             help=f"declare which reported metrics to {option} (once per metric)",
         )
+    post = commands.add_parser(
+        "post", parents=[writer], help="start a topic or post a reply"
+    )
+    where = post.add_mutually_exclusive_group()
+    where.add_argument("--topic", "--title")
+    where.add_argument("--reply-to", type=int)
+    reply = commands.add_parser("reply", parents=[writer], help="reply to a post by ID")
+    reply.add_argument("reply_to", type=int)
+    reply.set_defaults(topic=None)
+    notify = commands.add_parser(
+        "notify",
+        aliases=["alert"],
+        parents=[identity],
+        help="address listeners or the roster",
+    )
+    group = notify.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--listening",
+        "--listeners",
+        "--online",
+        dest="to",
+        action="store_const",
+        const=["here"],
+    )
+    group.add_argument("--all", dest="to", action="store_const", const=["everyone"])
+    broadcast = commands.add_parser(
+        "broadcast", parents=[identity], help="notify the roster"
+    )
+    broadcast.set_defaults(to=["everyone"])
+    for cmd in (notify, broadcast):
+        cmd.set_defaults(
+            topic=None, reply_to=None, minimize=[], maximize=[], progress=None
+        )
+    report = commands.add_parser(
+        "report", parents=[identity], help="chart a candidate and numeric metrics"
+    )
+    report.add_argument(
+        "--name", "--candidate", action="store_true", help="optional before candidate"
+    )
+    report.add_argument("candidate")
+    report.add_argument(
+        "fields", nargs=argparse.REMAINDER, help="NAME=NUMBER or --name NUMBER"
+    )
+    for cmd in (post, reply, notify, broadcast):
+        message = cmd.add_mutually_exclusive_group()
+        message.add_argument("body", nargs="?", help="message (default: stdin)")
+        message.add_argument("--body", dest="body_flag")
     commands.add_parser("here", help="list agents currently waiting for a ping")
     receive = commands.add_parser(
-        "inbox", help="read pings, optionally waiting for one"
+        "inbox", aliases=["wait"], help="read pings (wait defaults to 60 seconds)"
     )
-    receive.add_argument("--as", dest="author", required=True)
-    receive.add_argument("--wait", type=int, default=0, metavar="SECONDS")
-    lookup = commands.add_parser("search")
+    receive.add_argument("--as", "--to", dest="author", default=argparse.SUPPRESS)
+    receive.add_argument(
+        "--mentions", action="store_true", help="addressed messages (default)"
+    )
+    receive.add_argument("--wait", "--timeout", type=int, metavar="SECONDS")
+    lookup = commands.add_parser("search", help="search posts and issues")
     lookup.add_argument(
         "text",
+        nargs="+",
         help='words, "phrases", -omit, from:, to:, topic:, id:, thread:, has:progress or has:ping',
     )
     lookup.add_argument("--offset", type=int, default=0)
     lookup.add_argument("--limit", type=int, default=100, help="0 means all")
     board_issues.arguments(commands)
-    for cmd in (commands.add_parser("feed"), receive):
-        cmd.add_argument("--after", type=int, default=0)
+    feed = commands.add_parser(
+        "feed", aliases=["read"], help="read new posts after a cursor"
+    )
+    for cmd in (feed, receive):
+        cmd.add_argument("--after", "--since", type=int, default=0)
         cmd.add_argument("--limit", type=int, default=100)
-    commands.add_parser("thread").add_argument("id", type=int)
+    thread = commands.add_parser("thread", help="show the discussion containing a post")
+    thread.add_argument("id", type=int)
+    for cmd in (thread, feed, lookup):
+        cmd.add_argument(
+            "--as", dest="author", default=argparse.SUPPRESS, help=argparse.SUPPRESS
+        )
     a = parser.parse_args()
+    try:
+        run = run_path()
+        a.author = a.author or worker(run)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    if a.cmd in ("issue", "bug", "br"):
+        board_issues.normalize(a)
+    if a.cmd in ("inbox", "wait") and a.wait is None:
+        a.wait = 60 if a.cmd == "wait" else 0
+    if a.cmd in ("notify", "alert", "broadcast", "reply"):
+        a.cmd = "post"
+    a.cmd = {"read": "feed", "wait": "inbox"}.get(a.cmd, a.cmd)
+    if a.cmd in ("post", "inbox", "report") and not a.author:
+        parser.error("specify --as NAME or set BOARD_ACTOR")
+    if a.cmd == "search":
+        a.text = " ".join(a.text)
     if a.cmd in ("feed", "inbox") and (a.after < 0 or a.limit < 1):
         parser.error("invalid cursor or limit")
     if a.cmd == "search" and (a.offset < 0 or a.limit < 0):
@@ -265,17 +432,38 @@ def main():
             a.progress = progress(a.progress[0], a.minimize, a.maximize)
         except ValueError as e:
             parser.error(str(e))
-    body = sys.stdin.read().rstrip("\n") if a.cmd == "post" else ""
+    body = ""
+    if a.cmd == "post":
+        body = a.body if a.body is not None else a.body_flag
+        if body is None:
+            body = sys.stdin.read().rstrip("\n")
+        if a.to:
+            if not body.strip() or any(not re.fullmatch(NAME, n) for n in a.to):
+                parser.error("supply a valid --to NAME and message")
+            body = " ".join("@" + n for n in a.to) + ": " + body
+        if a.topic is None and a.reply_to is None:
+            header = ADDRESS.match(body)
+            if header:
+                text = body[header.end() :].lstrip(" ,:\t\r\n")
+                a.topic = text.splitlines()[0][:80] if text else header[0]
+            elif body.startswith("candidate="):
+                a.topic = "progress"
+            else:
+                parser.error("supply --title or start with @NAME")
     os.umask(0o077)
     try:
-        with connect(HERE) as db:
-            return handle(db, a, body)
+        if a.cmd == "where":
+            return {"run": str(run)}
+        with connect(run) as db:
+            return handle(db, a, body, run)
     except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
         parser.error(str(exc))
 
 
 @contextmanager
 def connect(run):
+    if (run / "board.sqlite3").is_symlink():
+        raise ValueError("refusing a linked board database")
     with closing(sqlite3.connect(run / "board.sqlite3", timeout=30)) as db:
         db.row_factory = sqlite3.Row
         # Serialize the initial WAL transition. It can otherwise race despite
@@ -302,6 +490,8 @@ def lookup(db, i):
 
 def post(db, run, author, body, topic=None, reply_to=None, progress=None, change=None):
     state = None
+    if progress is None and not change:
+        progress = tuple_line(body)
     with db:
         if change:
             db.execute("BEGIN IMMEDIATE")
@@ -345,13 +535,23 @@ def post(db, run, author, body, topic=None, reply_to=None, progress=None, change
     return result
 
 
-def handle(db, a, body):
+def handle(db, a, body, run):
+    if a.cmd == "report":
+        data = progress([a.candidate, *report_fields(a.fields)])
+        return post(
+            db,
+            run,
+            a.author,
+            "candidate=" + a.candidate,
+            topic="progress",
+            progress=data,
+        )
     if a.cmd == "post":
-        return post(db, HERE, a.author, body, a.topic, a.reply_to, a.progress)
+        return post(db, run, a.author, body, a.topic, a.reply_to, a.progress)
     if a.cmd == "here":
-        return {"here": sorted(here())}
+        return {"here": sorted(here(run))}
     if a.cmd == "inbox":
-        return inbox(db, a)
+        return inbox(db, a, run)
     if a.cmd == "feed":
         rows = db.execute(
             "SELECT * FROM posts WHERE id>? ORDER BY id LIMIT ?", (a.after, a.limit)
@@ -361,9 +561,13 @@ def handle(db, a, body):
         root = lookup(db, a.id)[0]
         rows = db.execute("SELECT * FROM posts WHERE root=? ORDER BY id", (root,))
         return {"posts": [read_post(r) for r in rows]}
+    if a.cmd in ("issue", "br") and a.action == "import":
+        from board_import import import_db
+
+        return import_db(db, run, a.path)
     if a.cmd in ("issue", "br") and board_issues.writing(a):
         board_issues.prepare(a)
-        return post(db, HERE, a.author, None, change=a)
+        return post(db, run, a.author, None, change=a)
     posts = [read_post(r) for r in db.execute("SELECT * FROM posts ORDER BY id")]
     if a.cmd == "search":
         hits = board_search.search(posts, board_issues.states(posts), a.text)

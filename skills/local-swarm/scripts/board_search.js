@@ -1,7 +1,8 @@
 // Offline counterpart of board_search.py. The live viewer uses /search.
-const termsOf = query => [...query.toLowerCase().matchAll(
-  /(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))/g
-)];
+const termsOf = query => [...query.matchAll(
+  /(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))/gi
+)].filter((term,i,all) => !(i && i < all.length-1 && term[0] === "AND"))
+  .map(term => term.map(s => s?.toLowerCase()));
 const refsOf = text => [...text.matchAll(/(?<![\w/])#([1-9]\d*)\b/g)].map(m => m[1]);
 const wordsOf = text => text.match(/[a-z0-9]+/g) || [];
 function blocked(issue, issues) {
@@ -9,16 +10,14 @@ function blocked(issue, issues) {
 }
 function statuses(issue, issues) {
   if (!issue) return [];
-  if (issue.status === "closed") return ["closed"];
+  if (!["open","in_progress"].includes(issue.status)) return [issue.status];
   return [issue.status, blocked(issue,issues).length ? "blocked" : "ready"];
 }
-function indexPost(p) {
-  const header = [p.topic, p.progress?.candidate || ""].join("\n").toLowerCase();
+function indexPost(p, issue = p.issue) {
+  const header = [p.topic, p.progress?.candidate || "", issue?.source_id || ""].join("\n").toLowerCase();
   const fields = (p.progress?.metrics || []).map(([k,v]) => k + "=" + v);
   const text = [header, p.author, p.body, ...fields].join("\n").toLowerCase();
   const refs = new Set(refsOf(text));
-  if (p.issue?.parent) refs.add(String(p.issue.parent));
-  for (const i of p.issue?.needs || []) refs.add(String(i));
   return {header, text, refs};
 }
 function oneEdit(a,b) {
@@ -47,9 +46,10 @@ function offlineSearch(posts, issues, query, allowed) {
   const textOf = p => p.index.text + "\n" + (issues.get(p.root)?.labels.join("\n").toLowerCase() || "");
   function rank(p) {
     const issue = issues.get(p.root), text = textOf(p);
+    const source = issue?.source_id?.toLowerCase(), isRoot = p.root===p.id;
     const attrs = {
       from:[p.author.toLowerCase()], to:p.recipients?.map(s => s.toLowerCase()),
-      topic:[p.topic.toLowerCase()], id:[String(p.id)], thread:[String(p.root)],
+      topic:[p.topic.toLowerCase()], id:[String(p.id),isRoot && source], thread:[String(p.root), source],
       has:[p.progress && "progress", p.recipients?.length && "ping", issue && "issue"],
       status:statuses(issue, issues), type:issue && [issue.issue_type],
       priority:issue && [String(issue.priority)], label:issue?.labels.map(s => s.toLowerCase())
@@ -64,10 +64,12 @@ function offlineSearch(posts, issues, query, allowed) {
         found = attrs[field]?.includes(value);
       } else if (/^#\d+$/.test(value)) {
         const key = value.slice(1);
-        own += key === String(p.id);
-        found = key === String(p.id) || key === String(p.reply_to) || p.index.refs.has(key)
-          || issue?.labels.some(s => refsOf(s).includes(key));
+        own += !quote && key === String(p.id);
+        found = ((quote || !p.imported) && (p.index.refs.has(key) || issue?.labels.some(s => refsOf(s).includes(key)))) ||
+          (!quote && (key === String(p.id) || key === String(p.reply_to)
+            || key === String(p.issue?.parent) || p.issue?.needs.some(i => String(i) === key)));
       } else {
+        if (isRoot && value === source) own++;
         found = text.includes(value);
         if (!found && !neg && bare) {
           const fix = alternatives.get(bare)?.find(w => text.includes(w));

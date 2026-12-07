@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,89 @@ class CollaborationTests(unittest.TestCase):
             timeout=10,
         )
         return json.loads(result.stdout)
+
+    def test_short_forms_and_inert_examples(self):
+        def board(*args):
+            return self.call("--as", "w02", *args)
+
+        board("post", "--title", "Tiling", "Vector hits cache")
+        self.assertEqual(board("reply", 1, "@w01 Agreed")["recipients"], ["w01"])
+        self.assertEqual(board("search", "vector", "AND", "cache")["posts"][0]["id"], 1)
+        self.assertEqual(board("notify", "--listening", "Testing")["recipients"], [])
+        all_others = ["coordinator", "w01", "w03"]
+        self.assertEqual(board("post", "@all Testing")["recipients"], all_others)
+        self.assertEqual(board("notify", "--all", "Testing")["recipients"], all_others)
+        self.assertEqual(
+            board("wait", "--to", "w01", "--timeout", 0)["posts"][0]["id"], 2
+        )
+        bug = board("bug", "create", "--title", "Bug", "--priority", "high", "--ref", 1)
+        self.assertEqual((bug["issue_type"], bug["priority"]), ("bug", 1))
+        board("issue", "update", bug["id"], "--status", "in-progress")
+        board("bug", "resolve", bug["id"], "--reason", "Fixed", "--ref", 2)
+        self.assertEqual(
+            board("issue", "show", bug["id"], "--history")[0]["close_reason"],
+            "Fixed\nSee #2",
+        )
+        report = board("report", "tiles", "--time-ms", 10, "--size-bytes", 400)
+        line = "candidate=tiles time=10ms size=400B"
+        board("post", line)
+        for text in ("> " + line, "    " + line, line + "\nlog", "Example: " + line):
+            board("reply", 1, text)
+        rows = board("read", "--after", report["id"] - 1)["posts"]
+        self.assertEqual(rows[0]["progress"], rows[1]["progress"])
+        self.assertEqual(
+            rows[1]["progress"]["metrics"], [["time_ms", 10], ["size_bytes", 400]]
+        )
+        self.assertTrue(all("progress" not in p for p in rows[2:]))
+
+    def test_wal_import_is_atomic_and_silent(self):
+        self.send("Existing board")
+        src = self.run_dir.parent / "beads.db"
+        db = sqlite3.connect(src)
+        self.addCleanup(db.close)
+        db.executescript("""
+          PRAGMA journal_mode=WAL;
+          CREATE TABLE issues(id, title, description, created_at, issue_type, priority, status, notes);
+          INSERT INTO issues VALUES
+            ('a-b','Guard','@everyone see #1','2024-01-01','bug',1,'open','Check'),
+            ('a-p','Parent','','2024-01-02','epic',0,'open',NULL);
+          CREATE TABLE comments(id, issue_id, author, created_at, text);
+          INSERT INTO comments VALUES(1, 'a-b','w03','2024-01-03','@everyone a-p');
+          CREATE TABLE labels(issue_id, label);
+          INSERT INTO labels VALUES('a-b','cache');
+          CREATE TABLE dependencies(issue_id, depends_on_id, type);
+          INSERT INTO dependencies VALUES ('a-b','a-p','parent-child'),('a-b','a-p','blocks');
+        """)
+        files = {p: p.read_bytes() for p in src.parent.glob("beads.db*")}
+        self.assertTrue(src.with_name("beads.db-wal") in files)
+        stats = self.issue("import", "--beads", src)
+        self.assertEqual(stats, {"issues": 2, "comments": 1, "external_links": 0})
+        self.assertEqual(files, {p: p.read_bytes() for p in files})
+        child = self.issue("show", "a-b")[0]
+        self.assertEqual(child["id"], 2)
+        self.assertEqual(child["parent"], 4)
+        self.assertEqual(child["blocked_by"], [4])
+        self.assertEqual(child["description"], "@everyone see #1")
+        self.assertEqual(
+            self.issue("search", "label:cache id:a-b")["issues"][0]["id"], 2
+        )
+        self.assertEqual(len(self.call("search", "thread:a-b")["posts"]), 2)
+        self.assertEqual(len(self.call("search", "#1")["posts"]), 1)
+        self.assertFalse(self.call("search", "has:ping")["posts"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("close", "a-b")
+        self.issue("close", 4)
+        self.issue("update", "a-b", "--append-notes", "Again")
+        self.assertEqual(self.issue("show", 2)[0]["notes"], "Check\nAgain")
+        self.assertEqual(self.issue("ready")[0]["source_id"], "a-b")
+        db.execute(
+            "INSERT INTO issues VALUES('a-new','Test','','2020-01-01','bug',2,'open',NULL)"
+        )
+        db.commit()
+        previous = self.call("feed")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("import-beads", src)
+        self.assertEqual(previous, self.call("feed"))
 
     def issue(self, *args, actor="w01"):
         return self.call("issue", "--actor", actor, *args)
@@ -182,6 +266,7 @@ class CollaborationTests(unittest.TestCase):
             "123acb4": [],
             "123abc": [6],
             "#1": [1, 4, 2],
+            '"#1"': [4],
             "#10": [3],
             "id:#1": [1],
             'topic:"cache path" -failed': [4],
@@ -223,10 +308,11 @@ class CollaborationTests(unittest.TestCase):
     def test_web_posts_and_search(self):
         # Serve with the installed code, writing only to the specified run.
         srv = [sys.executable, SCRIPTS / "serve_board.py", self.run_dir, "--write"]
+        self.call("feed")  # A valid, checkpointed archive must still reject --write.
         for option in ("--archive", "--dump"):
             self.assertNotEqual(
                 subprocess.run(
-                    [*srv, option], capture_output=True, check=False
+                    [*srv, option], capture_output=True, check=False, timeout=5
                 ).returncode,
                 0,
             )

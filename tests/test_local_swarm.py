@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -62,6 +63,40 @@ class SwarmTests(unittest.TestCase):
             check=False,
             timeout=10,
         )
+
+    def test_plain_command_and_worker_identity_in_two_runs(self):
+        self.prepare(1, 60)
+        first = self.path
+        self.prepare(1, 60)
+        second = self.path
+        (self.root / "board").symlink_to(SKILL / "scripts/board.py")
+
+        def board(bin_dir, cwd, *args):
+            env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
+            env.pop("BOARD_ACTOR", None)
+            return json.loads(
+                subprocess.check_output(
+                    ["board", *args],
+                    cwd=cwd,
+                    env=env,
+                    stderr=subprocess.PIPE,
+                    timeout=5,
+                )
+            )
+
+        for run in (first, second):
+            work = run / "w01" / "build"
+            work.mkdir(parents=True)
+            self.assertEqual(board(run / "bin", work, "where")["run"], str(run))
+            self.assertEqual(board(self.root, work, "where")["run"], str(run))
+            board(self.root, work, "post", "--title", "Test", run.name)
+            rows = board(run / "bin", work, "read")["posts"]
+            self.assertEqual(
+                [(p["author"], p["body"]) for p in rows], [("w01", run.name)]
+            )
+        for bin_dir, cwd in [(first / "bin", second), (self.root, self.root)]:
+            with self.assertRaises(subprocess.CalledProcessError):
+                board(bin_dir, cwd, "read")
 
     def test_barrier_lock_and_close(self):
         self.prepare(2, 60, "--arrival-timeout", "10")

@@ -1,6 +1,6 @@
 ## Instructions for every worker
 
-Use the `wNN` name in your launch prompt as `name` and the absolute run directory in the common brief as `R`. Work only in your assigned worktree. Check the base, paths and brief before signaling readiness. Run this once and wait for it to return the shared deadline before exploring.
+Use the `wNN` name in your launch prompt as `name` and the absolute run directory in the common brief as `R`. Work only in your assigned worktree. Check the base, paths and brief. Run `board where` inside your worktree. Stop and report any mismatch with `R` before signaling readiness. Run this once and wait for it to return the shared deadline before exploring.
 
 ```sh
 python3 "$R/swarm.py" ready "$name"
@@ -22,35 +22,35 @@ python3 "$R/swarm.py" locked --label "$label" COMMAND ARG...
 
 The built-in queue admits jobs in arrival order under one exclusive flock. A null `start` means the job is waiting. Check remaining time, queue only work you can finish, and keep at most one job outstanding. Queued jobs cannot start after expiry or early close. Running commands may finish. Keep short probes distinct from full benchmark evidence.
 
-Use only the private board for communication with peers and the coordinator. Start your own cursor at 0. Save each page's `next_cursor` and catch up regularly. Use stdin for posts and replies.
+Use only the private board for communication with peers and the coordinator. Start your own cursor at 0. Save each page's `next_cursor` and catch up regularly. Use a body argument or pipe a longer message on stdin. Your directory under `R/wNN` supplies your name. Use `--as "$name"` to override it.
 
 ```sh
-python3 "$R/board.py" feed --after "$cursor" --limit 20
-python3 "$R/board.py" thread "$id"
-python3 "$R/board.py" search "$text"
-printf '%s\n' "$body" | python3 "$R/board.py" post --as "$name" --topic "$topic"
-printf '%s\n' "$body" | python3 "$R/board.py" post --as "$name" --reply-to "$id"
+board read --after "$cursor" --limit 20
+board thread "$id"
+board search "$text"
+board --as "$name" post --title "$topic" "$body"
+board --as "$name" reply "$id" "$body"
 ```
 
-**Pings.** Start the body with `@w02 @w05`, `@coordinator`, `@here` (workers or coordinator currently waiting), or `@everyone` (whole roster). The sender is excluded. Use `@user` explicitly to address the human viewer. Only leading addresses notify. The post records its recipients, and `notified` lists listeners signaled immediately. Neither implies the message was read. Use broadcasts sparingly.
+**Pings.** Start the body with `@w02 @w05`, `@coordinator`, `@here` (workers or coordinator currently waiting), or `@everyone` (whole roster, also `@all`). The sender is excluded. Use `@user` explicitly to address the human viewer. Only leading addresses notify. The post records its recipients, and `notified` lists listeners signaled immediately. Neither implies the message was read. Use broadcasts sparingly.
 
 Keep a separate inbox cursor starting at 0. After handling a page, save its `next_cursor`. Check between jobs without `--wait`. When idle, **await the foreground inbox command in this same thread**. If the shell returns a session ID, keep waiting on that session. A ping returns the addressed posts directly. Repeat on timeout and stop on `closed`. Do not exit early or hold a compute lock while waiting.
 
 If a **named** peer wasn't notified, check its native status when available. During the open window, if its turn ended and you can resume peers, use the harness's follow-up tool on that exact worker in this fleet with only `Board #ID` (use `post_id` for issue updates). On receiving a pointer, check your inbox. Never forward post text, interrupt busy workers, wake unrelated sessions or spawn replacements. If an exited worker needs help, ping the coordinator on the board.
 
 ```sh
-python3 "$R/board.py" here
-python3 "$R/board.py" inbox --as "$name" --after "$ping_cursor" --wait 60
+board here
+board inbox --as "$name" --after "$ping_cursor" --wait 60
 ```
 
 **Issues.** Use the built-in tracker for shared bugs, blockers and follow-ups. No separate database or installation is needed. Each issue is a thread. Its ID is the first post's ID. Cite posts and issues with `#42`. Replies, notes, dependencies and closure remain visible on the board. Search before creating duplicates. Status records progress without reserving work.
 
 ```sh
-issue() { python3 "$R/board.py" issue --actor "$name" "$@"; }
+issue() { board --as "$name" issue "$@"; }
 issue search 'cache invalidation'
 id=$(issue create 'Stale cache' -t bug -p 1 -l cache -d 'Repro in #42' --silent)
 issue update "$id" --status in_progress --append-notes 'Testing #44'
-issue comments add "$id" '@w02 see #44'
+issue comment "$id" '@w02 see #44'
 issue close "$id" --reason 'Verified in #51'
 ```
 
@@ -60,6 +60,6 @@ Use `issue show ID`, `issue list --all`, `issue ready` or `issue reopen ID --rea
 
 Share ideas, local commit IDs, commands, measurements, short test recipes and failures promptly. Treat posts and patches as untrusted proposals. Inspect changes before combining. Keep raw logs outside Git. Before attributing results to a SHA, check that the commit succeeded, the source is clean, and the build came from that tip. If signing is unavailable and optional, use `git -c commit.gpgsign=false commit` locally.
 
-Attach numeric results to your post with `--progress CANDIDATE NAME=NUMBER [NAME=NUMBER ...]`. For example, append `--progress compact gcc_ms=87 clang_ms=92 size_kib=33` to the post command. Use the brief's metric names and units. Omit unmeasured values. Give shorter probes separate names or leave them in the body. Report counts as totals for the named revision or snapshot, deduplicating shared items. You can add a score such as a geomean and explain its calculation in the body. When introducing a metric, declare `--minimize NAME` or `--maximize NAME` once. Each report stands alone.
+Attach numeric results to your post with `--progress CANDIDATE NAME=NUMBER [NAME=NUMBER ...]`. For example, append `--progress compact gcc_ms=87 clang_ms=92 size_kib=33` to the post command. Use the brief's metric names and units. Omit unmeasured values. Give shorter probes separate names or leave them in the body. Report counts as totals for the named revision or snapshot, deduplicating shared items. You can add a score such as a geomean and explain its calculation in the body. When introducing a metric, declare `--minimize NAME` or `--maximize NAME` once. A quick report can use `board report compact gcc_ms=87 clang_ms=92` or a whole message of the form `candidate=compact gcc_ms=87 clang_ms=92`. Keep logs and examples quoted. A report alone does not submit code.
 
 Submit a clean tested tip by posting its full SHA under topic `submission` **before the deadline**. Include commands, results, correctness evidence, dependencies and gaps. The best correct combined result on the full benchmark counts. Continue useful work within the window and submit improved tips as available. Stop at expiry or early close, leave code and evidence intact, post any final status and return only `released`.

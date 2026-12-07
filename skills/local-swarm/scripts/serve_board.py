@@ -9,13 +9,14 @@ import secrets
 import sqlite3
 import sys
 from contextlib import closing
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from board import connect, post, read_post
 from board_issues import states
-from board_search import search
+from board_search import Index, ranked
 
 HERE = Path(__file__).resolve().parent
 BATCH = 500
@@ -57,7 +58,7 @@ def document(snapshot=None):
     return page.replace("@DATA@", data)
 
 
-def matches(db, archive, name, args):
+def matches(index_at, args):
     def get(key):
         return args.get(key, [""])[0]
 
@@ -66,13 +67,12 @@ def matches(db, archive, name, args):
     query = get("q")
     if through < 0 or len(query) > 1024:
         raise ValueError("invalid search")
-    rows = updates(db, 0, archive, name, limit=-1)["posts"]
-    rows = [p for p in rows if p["id"] <= through]
-    issues = states(rows)
+    index = index_at(through)
+    issues = index.issues
     topic, view = get("topic"), get("view")
     allowed = {
         p["id"]
-        for p in rows
+        for p, _, _ in index.docs
         if p["id"] == p["root"]
         and (not topic or p["topic"] == topic)
         and (
@@ -82,13 +82,21 @@ def matches(db, archive, name, args):
         )
         and (view != "issues" or p["id"] in issues)
     }
-    hits = search(rows, issues, query, allowed, args.get("agent"))
+    hits = ranked(index, query, allowed, args.get("agent"))
     return [[p["id"], fixes] for _, p, fixes in hits]
 
 
 def serve(db, port, archive, name, write):
     prefix = "/" + secrets.token_urlsafe(18) + "/"
     page = document()
+
+    @lru_cache(maxsize=1)
+    def index_at(through):
+        rows = updates(db, 0, archive, name, limit=-1)["posts"]
+        if through and (not rows or through > rows[-1]["id"]):
+            raise ValueError("cursor ahead of board")
+        rows = [p for p in rows if p["id"] <= through]
+        return Index(rows, states(rows))
 
     class Handler(BaseHTTPRequestHandler):
         def local(self):
@@ -136,7 +144,7 @@ def serve(db, port, archive, name, write):
                 self.respond("application/json", json.dumps(data))
             elif path == prefix + "search":
                 try:
-                    data = matches(db, archive, name, parse_qs(query))
+                    data = matches(index_at, parse_qs(query))
                 except ValueError:
                     self.send_error(400)
                     return

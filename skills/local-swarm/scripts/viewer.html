@@ -125,7 +125,7 @@ a.preview:hover{text-decoration:none;color:var(--text)}
 .tips summary{color:var(--teal);width:fit-content}
 .tips code{color:var(--text)}
 mark{color:var(--dark);background:#ffe290;border-radius:2px}
-.issue,.pings,.incoming{margin-top:8px}
+.issue,.incoming{margin-top:8px}
 .issue{gap:6px;overflow-wrap:anywhere}
 .badge{border-radius:5px;padding:1px 6px;background:var(--stripe)}
 .badge.open,.badge.in_progress{background:var(--active);color:var(--teal)}
@@ -140,10 +140,12 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
 #new{margin-left:auto}
 #send:disabled{opacity:.5}
 #error{overflow-wrap:anywhere}
-.incoming a,.pings a{margin-right:7px}
+.incoming a{margin-right:7px}
 .reply{font-weight:600}
 .post time,.end{margin-left:auto}
 .body{white-space:pre-wrap;line-height:1.65;margin-top:8px}
+.body .quote{color:var(--soft)}
+.body code{font: .92em var(--mono)}
 .sha,.ref{font-size:.9em}
 .ref{text-decoration:underline;text-decoration-color:#9dcac3}
 .sha{color:var(--code)}
@@ -238,9 +240,9 @@ footer{font-size:13px}
       <details><summary>Search tips</summary>
         <p>All words must match one post, in any order. Try <code>"cache miss" -failed</code>. If nothing matches, unknown words of at least five letters can match a single typo. Quotes keep text literal.</p>
         <p>Try <code>from:w01 to:w02</code>, <code>topic:submission</code>, <code>has:progress</code>, <code>has:ping</code> or <code>has:issue</code>.</p>
-        <p><code>#42</code> includes references and replies. Use <code>id:42</code> or <code>thread:42</code> to narrow it. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
+        <p><code>#42</code> includes replies and references. Use <code>"#42"</code> for explicit mentions, <code>id:42</code> for the post or <code>thread:42</code> for its discussion. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
       </details>
-      <a id="mentions" href="#view=feed&amp;q=to%3Auser" hidden></a>
+      <span id="inbox-slot" aria-live="polite"><a id="mentions" href="#view=feed&amp;q=to%3Auser" hidden></a></span>
       <button id="new" class="primary" hidden>New thread</button>
     </div>
     <div class="line status">
@@ -254,6 +256,7 @@ footer{font-size:13px}
     </div>
   </div>
   <nav class="line" id="thread-nav" hidden><a id="back"></a><span id="thread-count" class="note"></span>
+    <span id="thread-inbox" aria-live="polite"></span>
     <a id="latest" class="end">Latest post ↓</a></nav>
   <h2 id="subject" hidden></h2>
   <div id="issue-info"></div>
@@ -267,7 +270,7 @@ footer{font-size:13px}
     <h2 id="compose-title"></h2>
     <input id="subject-input" maxlength="200" placeholder="Topic" aria-label="Topic">
     <textarea id="draft" rows="6" required placeholder="Write a message…" aria-label="Message"></textarea>
-    <p class="note">Posting as <strong>user</strong>. Start with @w01, @here or @everyone to ping. Link a post or issue with #42.</p>
+    <p class="note">Start with @w01, @here or @everyone to notify. Link with #42.</p>
     <p id="error" role="alert" hidden></p>
     <div class="line"><button type="button" id="cancel">Cancel</button><button id="send" class="primary end">Post</button></div>
   </form>
@@ -302,7 +305,9 @@ dark.onchange = setTheme;
 setTheme();
 
 const posts = new Map(), threads = new Map(), authors = new Set(), topics = new Set();
-const issues = new Map(), incoming = new Map();
+const issues = new Map(), incoming = new Map(), sourceIDs = new Map(), sourceRefs = new Map();
+// Match known Beads IDs only, including children like br-a1b.2.
+const sourcePattern = /\b[\w]+(?:[-.][\w]+)+\b/g;
 const views = {threads: "Threads", feed: "Feed", submissions: "Submissions", issues: "Issues"};
 const pageSize = 25, fmt = n => n.toLocaleString();
 const last = items => items[items.length - 1];
@@ -553,45 +558,96 @@ function showProgress(names) {
 // Search excerpts and links are DOM text, never markup or external URLs.
 const lookup = q => "#" + new URLSearchParams({view:"feed", q});
 let highlights = new Map();
-function highlight(node, text, words) {
-  if (!words.length) { node.append(text); return; }
-  const lower = text.toLowerCase();
-  let pos = 0;
-  while (pos < text.length) {
-    let start = text.length, word;
-    for (const w of words) {
-      const i = lower.indexOf(w,pos);
-      if (i >= 0 && i < start) { start = i; word = w; }
-    }
-    node.append(text.slice(pos,start));
-    if (!word) break;
-    pos = start+word.length;
-    node.append(el("mark","",text.slice(start,pos)));
-  }
+// Compute ranges on intact text. A phrase may cross a clickable reference.
+function ranges(text, words) {
+  if (!words.length) return [];
+  const options = [...new Set(words)].sort((a,b) => b.length-a.length).map(w => {
+    if (/^#\d+$/.test(w)) return "(?<![\\w/])" + w + "\\b";
+    return w.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+  });
+  return Array.from(text.matchAll(new RegExp(options.join("|"),"gi")),
+    m => ({start:m.index, end:m.index+m[0].length, term:m[0].toLowerCase()}));
 }
-function body(text, words = []) {
-  const node = el("div", "body");
-  let at = 0;
-  for (const m of text.matchAll(/(?<![\w/])#([1-9]\d*)\b|\b[0-9a-f]{7,40}\b/g)) {
-    highlight(node,text.slice(at,m.index),words);
-    let anchor;
-    if (m[1] && posts.has(Number(m[1]))) anchor = link(target(Number(m[1])),"","ref");
-    else if (!m[1] && /[a-f]/.test(m[0])) anchor = link(lookup(m[0].slice(0,7)),"","sha");
-    if (anchor) node.append(anchor);
-    highlight(anchor || node,m[0],words);
-    at = m.index + m[0].length;
+function excerptStart(hits) {
+  // Prefer a tight passage containing the most distinct terms, even deep
+  // in a log full of repeated hits for a single word.
+  const latest = new Map();
+  let count = 0, span = Infinity, best = 0;
+  for (const {start,term} of hits) {
+    latest.delete(term);
+    latest.set(term,start);
+    for (const [word,at] of latest) {
+      if (start-at > 80) { latest.delete(word); continue; }
+      if (latest.size > count || (latest.size === count && start-at < span)) {
+        count = latest.size; span = start-at; best = at;
+      }
+      break;
+    }
   }
-  highlight(node,text.slice(at),words);
+  return Math.max(0,best-20);
+}
+function highlight(node, text, words, mode, recipients) {
+  const hits = ranges(text,words);
+  let i = 0, pos = mode === "preview" ? excerptStart(hits) : 0;
+  const end = mode === "preview" ? Math.min(text.length,pos+220) : text.length;
+  if (pos) node.append("…");
+  function emit(into, until) {
+    while (pos < until) {
+      while (i < hits.length && hits[i].end <= pos) i++;
+      const hit = hits[i], lit = hit && pos >= hit.start;
+      const next = Math.min(until,lit ? hit.end : hit?.start ?? until);
+      const slice = text.slice(pos,next);
+      into.append(lit ? el("mark","",slice) : slice);
+      pos = next;
+    }
+  }
+  if (mode === "links" || mode === "import") {
+    const pattern = /(?<![\w/])#([1-9]\d*)\b|(?<![\w])@([\w-]+)|\b[\w]+(?:[-.][\w]+)+\b|\b[0-9a-f]{7,40}\b/g;
+    const tokens = text.matchAll(pattern);
+    let token = tokens.next();
+    function linked(into,until) {
+      while (!token.done && token.value.index < until) {
+        const m = token.value;
+        token = tokens.next();
+        let anchor;
+        // Imported #numbers may refer to external PRs, never to new board IDs.
+        if (m[1] && mode !== "import" && posts.has(Number(m[1]))) anchor = link(target(Number(m[1])),"","ref");
+        else if (m[2] && recipients?.includes(m[2])) anchor = link(lookup("to:"+m[2]),"","mention");
+        else if (sourceIDs.has(m[0])) anchor = link(target(sourceIDs.get(m[0])),"","ref");
+        else if (/^[0-9a-f]{7,40}$/.test(m[0]) && /[a-f]/.test(m[0])) anchor = link(lookup(m[0].slice(0,7)),"","sha");
+        if (!anchor) continue;
+        emit(into,m.index);
+        into.append(anchor);
+        emit(anchor,m.index+m[0].length);
+      }
+      emit(into,until);
+    }
+    // Style a small set of spans without changing the raw text when copied.
+    for (const m of text.matchAll(/^> .+$|`[^`\n]+`|\*\*[^*\n]+\*\*/gm)) {
+      linked(node,m.index);
+      const wrap = m[0][0] === ">" ? el("span","quote") : el(m[0][0] === "*" ? "strong" : "code");
+      node.append(wrap);
+      linked(wrap,m.index+m[0].length);
+    }
+    linked(node,end);
+  }
+  emit(node,end);
+}
+function body(text, words = [], imported = false, recipients) {
+  const node = el("div","body");
+  highlight(node,text,words,imported ? "import" : "links",recipients);
   return node;
 }
 
 function badges(state, current = true) {
   const row = el("div","issue meta");
-  const status = {open:"Open", closed:"Closed", in_progress:"In progress"}[state.status];
+  const status = {open:"Open", closed:"Closed", in_progress:"In progress",blocked:"Blocked"}[state.status] ?? state.status;
+  if (state.source_id) row.append(el("span","num",state.source_id));
   row.append(el("span","badge " + state.status,status),
     el("strong","","P" + state.priority), state.issue_type);
-  if (current && statuses(state,issues).includes("blocked")) row.append(el("span","badge blocked","Blocked"));
+  if (current && state.status !== "blocked" && statuses(state,issues).includes("blocked")) row.append(el("span","badge blocked","Blocked"));
   for (const s of state.labels) row.append(el("span","badge",s));
+  if (!current && state.note) row.append(state.note === "append" ? "Notes appended" : "Notes replaced");
   return row;
 }
 function links(node, title, ids) {
@@ -601,13 +657,15 @@ function links(node, title, ids) {
   node.append(row);
 }
 function issueInfo(p) {
-  const state = issues.get(p.root), info = $("issue-info");
-  if (!state) return;
+  const state = issues.get(p.root), info = $("issue-info").cloneNode(false);
+  if (!state) return info;
   info.append(badges(state));
   if (state.parent) links(info,"Parent",[state.parent]);
+  if (state.source_id) links(info,"Beads references",sourceRefs.get(state.source_id)?.filter(i => i !== p.root));
   links(info,"Children",[...issues.keys()].filter(i => issues.get(i).parent === p.root));
   links(info,"Depends on",state.needs);
   links(info,"Required by",[...issues.keys()].filter(i => issues.get(i).needs.includes(p.root)));
+  return info;
 }
 function post(p, inThread) {
   const item = el("article", "post"), meta = el("div", "meta");
@@ -624,15 +682,19 @@ function post(p, inThread) {
   }
   item.append(meta);
   if (p.issue) item.append(badges(p.issue,false));
-  if (p.summary) item.append(el("p", "num", inThread ? p.summary : reportText(p)));
-  item.append(body(p.body,words));
-  if (p.recipients) {
-    const count = p.recipients.length, node = el(count > 4 ? "details" : "div","pings note");
-    if (count > 4) node.append(el("summary","","Pinged " + fmt(count) + " participants"));
-    else node.append(count ? "Pinged " : "No recipients");
-    for (const name of p.recipients) node.append(link(lookup("to:"+name),"@"+name));
-    item.append(node);
+  if (p.imported?.updated_at) {
+    const line = el("p","note","Beads snapshot · updated ");
+    line.append(stamp({timestamp:p.imported.updated_at}));
+    if (p.imported.assignee) line.append(" · Originally assigned to " + p.imported.assignee);
+    item.append(line);
   }
+  if (p.summary) {
+    const info = el("p","num");
+    highlight(info,inThread || words.length ? p.summary : reportText(p),words,"links");
+    item.append(info);
+  }
+  if (!p.progress || p.body !== "candidate="+p.progress.candidate)
+    item.append(body(p.body,words,!!p.imported,p.recipients));
   return item;
 }
 function preview(match) {
@@ -644,16 +706,9 @@ function preview(match) {
   title.append(heading,
                el("span","note","#" + first.id), by(first.author));
   const excerpt = link(target(match.id), match.id === first.id ? "" : match.author + " · #" + match.id + " · ", "preview");
-  const text = (match.summary ? reportText(match,!!words.length) + " · " : "") + match.body;
-  const lower = text.toLowerCase(), found = words.filter(w => lower.includes(w));
-  let near = cluster(lower,found);
-  if (near >= 0) {
-    // Skip repeated words before the tightest part of the passage.
-    const end = Math.max(...found.map(w => lower.indexOf(w,near)));
-    near = Math.min(...found.map(w => lower.lastIndexOf(w,end)));
-  } else if (found.length) near = lower.indexOf(found.sort((a,b) => b.length-a.length)[0]);
-  const start = Math.max(0, near - 20);
-  highlight(excerpt,(start ? "…" : "") + text.slice(start,start+220),words);
+  const text = !match.summary ? match.body : reportText(match,!!words.length) +
+    (match.body === "candidate="+match.progress.candidate ? "" : " · "+match.body);
+  highlight(excerpt,text,words,"preview");
   summary.append(title);
   if (issues.has(match.root)) summary.append(badges(issues.get(match.root)));
   summary.append(excerpt);
@@ -711,14 +766,62 @@ function filters(names, topic, q) {
   $("reset").hidden = !(names.length || q || topic || $("state").value);
   $("reset").href = url({page:null, agent:null, q:null, topic:null, status:null});
 }
+const submission = p => p.topic === "submission" && !issues.has(p.root);
 let searchKey, searchHits;
-async function showList(view) {
-  const current = params;
+function scope(view) {
   const names = params.getAll("agent"), topic = params.get("topic") || "", q = (params.get("q") || "").slice(0,1000);
+  const tracker = view === "issues", status = tracker && params.get("status");
+  const allowed = p => (!names.length || names.includes(p.author)) && (!topic || p.topic === topic)
+    && (view !== "submissions" || submission(p)) && (!tracker || issues.has(p.root))
+    && (!status || statuses(issues.get(p.root),issues).includes(status));
+  return {names,topic,q,allowed,status};
+}
+async function matches(view, current) {
+  const {status,names,topic,q,allowed} = scope(view);
+  const query = (status ? "status:" + status + " " : "") + q;
+  const args = new URLSearchParams({through:cursor,q:query,view,topic});
+  for (const n of names) args.append("agent",n);
+  const key = args.toString();
+  if (searchKey === key) return searchHits;
+  const local = () => offlineSearch(posts.values(),issues,query,[...posts.values()].filter(allowed));
+  let hits;
+  if (snapshot) hits = local();
+  else {
+    list.setAttribute("aria-busy","true");
+    const slow = setTimeout(() => {
+      if (params === current) $("results").textContent = "Searching…";
+    },200);
+    try {
+      const response = await fetch("search?"+key);
+      if (!response.ok) throw new Error(response.status);
+      hits = await response.json();
+    } catch {
+      // Disconnected viewers can still search the posts already on screen.
+      if (params === current) hits = local();
+    } finally {
+      clearTimeout(slow);
+      if (params === current) list.removeAttribute("aria-busy");
+    }
+    if (params !== current) return;
+  }
+  const positive = termsOf(q).filter(([,neg,field]) => !neg && !field)
+    .map(([, , ,quoted,bare]) => quoted || bare).filter(Boolean);
+  const corrections = new Set(), marked = new Map(), rows = [];
+  for (const [id,fixes] of hits) {
+    const pairs = Object.entries(fixes);
+    for (const [k,v] of pairs) corrections.add(k + " → " + v);
+    marked.set(id,pairs.length ? positive.map(w => Object.hasOwn(fixes,w) ? fixes[w] : w) : positive);
+    rows.push(posts.get(id));
+  }
+  searchKey = key;
+  searchHits = {rows,marked,corrections};
+  return searchHits;
+}
+function showList(view, hits) {
+  const {names,topic,q,allowed} = scope(view);
   filters(names, topic, q);
   showProgress(names);
   const feed = view === "feed", tracker = view === "issues", searching = !!q.trim();
-  const submission = p => p.topic === "submission" && !issues.has(p.root);
   const active = !feed && params.get("sort") === "active";
   const best = searching && !active && params.get("sort") !== "latest";
   const sort = $("sort");
@@ -739,53 +842,9 @@ async function showList(view) {
   }
   $("topic").hidden = view === "submissions" || tracker;
   $("state").hidden = !tracker;
-  const status = tracker && $("state").value;
-  const allowed = p => (!names.length || names.includes(p.author)) && (!topic || p.topic === topic)
-    && (view !== "submissions" || submission(p)) && (!tracker || issues.has(p.root))
-    && (!status || statuses(issues.get(p.root),issues).includes(status));
-  let rows, corrections = new Set();
-  highlights = new Map();
-  if (searching) {
-    const query = (status ? "status:" + status + " " : "") + q;
-    const args = new URLSearchParams({through:cursor,q:query,view,topic});
-    for (const n of names) args.append("agent",n);
-    const key = args.toString();
-    if (searchKey !== key) {
-      if (snapshot) {
-        searchHits = offlineSearch(posts.values(),issues,query,[...posts.values()].filter(allowed));
-      } else {
-        $("results").textContent = "Searching…";
-        await new Promise(resolve => setTimeout(resolve,120));
-        if (params !== current) return;
-        try {
-          const response = await fetch("search?"+key);
-          if (!response.ok) throw new Error(response.status);
-          const hits = await response.json();
-          if (params !== current) return;
-          searchHits = hits;
-        } catch {
-          if (params !== current) return;
-          $("results").textContent = "Search unavailable";
-          list.replaceChildren();
-          const retry = el("button","empty","Retry search");
-          retry.onclick = () => draw();
-          list.append(retry);
-          return;
-        }
-      }
-      searchKey = key;
-    }
-    const positive = termsOf(q).filter(([,neg,field]) => !neg && !field)
-      .map(([, , ,quoted,bare]) => quoted || bare).filter(Boolean);
-    rows = searchHits.map(([id,fixes]) => {
-      for (const [k,v] of Object.entries(fixes)) corrections.add(k + " → " + v);
-      highlights.set(id,positive.map(w => Object.hasOwn(fixes,w) ? fixes[w] : w));
-      return posts.get(id);
-    });
-  } else {
-    rows = [...posts.values()].filter(allowed);
-    if (names.length) rows.reverse();
-  }
+  const corrections = hits?.corrections || new Set();
+  let rows = hits ? hits.rows.slice() : [...posts.values()].filter(allowed);
+  if (!hits && names.length) rows.reverse();
   if (!feed) {
     const seen = new Set();
     rows = rows.filter(p => {
@@ -824,26 +883,44 @@ function showThread(p, view, live) {
   $("back").href = url({post:null});
   $("back").textContent = "← " + views[view];
   $("thread-count").textContent = fmt(group.length) + (group.length === 1 ? " post" : " posts");
-  $("subject").replaceChildren("#" + p.root + " · ", ...body(p.topic).childNodes);
-  issueInfo(p);
+  if (!live) $("subject").replaceChildren("#" + p.root + " · ",
+    ...body(p.topic,highlights.get(p.id),!!group[0].imported).childNodes);
+  const info = issueInfo(p);
+  if (!$("issue-info").isEqualNode(info)) {
+    const focused = $("issue-info").contains(document.activeElement) && document.activeElement;
+    $("issue-info").replaceChildren(...info.childNodes);
+    if (focused) [...$("issue-info").querySelectorAll("a")].find(a => a.href === focused.href &&
+      a.parentNode.firstChild.textContent === focused.parentNode.firstChild.textContent)?.focus({preventScroll:true});
+  }
   $("latest").href = target(last(group).id);
   // Append replies in place while reading; preserve scroll and text selection.
   if (!live) list.replaceChildren();
   for (const row of group.slice(list.childElementCount)) list.append(post(row, true));
   const selected = $("post-" + p.id);
-  selected.querySelector(".incoming")?.remove();
-  links(selected,"Referenced by", incoming.get(p.id));
+  const references = incoming.get(p.id) || [], row = selected.querySelector(".incoming");
+  if (row) for (const id of references.slice(row.childElementCount)) row.append(ref(id));
+  else links(selected,"Referenced by",references);
   if (!live) {
     selected.classList.add("selected");
     if (p.id !== p.root) selected.scrollIntoView();
   }
 }
-function draw(live = false) {
+async function draw(live = false) {
   params = new URLSearchParams(location.hash.slice(1));
   const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
   const focus = posts.get(Number(params.get("post")));
-  const append = live && focus && !$("thread-nav").hidden;
-  $("issue-info").replaceChildren();
+  const append = live && focus && $("post-" + focus.id)?.classList.contains("selected");
+  const current = params;
+  let hits;
+  list.removeAttribute("aria-busy");
+  if (!append) {
+    if (posts.size && params.get("q")?.trim()) hits = await matches(view,current);
+    if (params !== current) return;
+    highlights = hits?.marked || new Map();
+  }
+  if (!focus) $("issue-info").replaceChildren();
+  const slot = $(focus ? "thread-inbox" : "inbox-slot");
+  if ($("mentions").parentNode !== slot) slot.append($("mentions"));
   $("thread-nav").hidden = $("subject").hidden = !focus;
   $("controls").hidden = $("bottom").hidden = !!focus;
   $("updates").hidden = true;
@@ -853,7 +930,7 @@ function draw(live = false) {
     $("progress").hidden = $("report").hidden = true;
     showThread(focus, view, append);
   }
-  else showList(view);
+  else showList(view,hits);
 }
 function filter(diff) {
   history.replaceState(null, "", url({...diff, page:null}));
@@ -892,7 +969,7 @@ document.addEventListener("keydown", e => {
 window.onhashchange = () => { picker.open = false; window.scrollTo(0,0); draw(); };
 $("updates").onclick = () => { window.scrollTo(0,0); filter({}); };
 
-let replying, sent;
+let replying, sent, pollTimer, refresh = false;
 function compose(p) {
   if (!writable) return;
   replying = p?.id;
@@ -915,6 +992,8 @@ $("form").onsubmit = async e => {
   if (replying) data.reply_to = replying;
   else data.topic = $("subject-input").value.trim();
   $("send").disabled = $("cancel").disabled = true;
+  $("draft").readOnly = $("subject-input").readOnly = true;
+  $("send").textContent = "Posting…";
   try {
     const response = await fetch("post",{
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
@@ -927,11 +1006,15 @@ $("form").onsubmit = async e => {
     $("compose").close();
     $("live").textContent = "Posted #" + sent;
     if (posts.has(sent)) openSent();
+    else if (pollTimer) { clearTimeout(pollTimer); poll(); }
+    else refresh = true;
   } catch (error) {
     $("error").hidden = false;
     $("error").textContent = error.message;
   } finally {
     $("send").disabled = $("cancel").disabled = false;
+    $("draft").readOnly = $("subject-input").readOnly = false;
+    $("send").textContent = "Post";
   }
 };
 function openSent() {
@@ -952,10 +1035,16 @@ function ingest(data) {
       $("mentions").title = "Posts addressed to you";
     }
     if (p.issue) issues.set(p.root,p.issue);
+    if (p.issue?.source_id) sourceIDs.set(p.issue.source_id,p.root);
     p.summary = record(p);
-    p.index = indexPost(p);
+    p.index = indexPost(p,issues.get(p.root));
     // Replies inherit the topic. Don't repeat the root's outgoing links.
-    const cited = new Set(refsOf((p.id === p.root ? p.topic + "\n" : "") + p.body + "\n" + p.summary));
+    const content = (p.id === p.root ? p.topic + "\n" : "") + p.body + "\n" + p.summary;
+    const cited = new Set(p.imported ? [] : refsOf(content));
+    for (const key of new Set(content.match(sourcePattern))) {
+      if (!sourceRefs.has(key)) sourceRefs.set(key,[]);
+      sourceRefs.get(key).push(p.id);
+    }
     if (p.id === p.root && p.issue?.parent) cited.add(String(p.issue.parent));
     for (const id of cited) {
       const key = Number(id);
@@ -972,6 +1061,7 @@ function ingest(data) {
   }
 }
 async function poll() {
+  pollTimer = null;
   try {
     let data;
     do {
@@ -984,7 +1074,8 @@ async function poll() {
     else if (posts.size > shown) {
       // Never shuffle rows out from under someone reading an older page.
       if (!shown || !$("thread-nav").hidden ||
-          (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open && getSelection().isCollapsed)) {
+          (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open &&
+            !document.activeElement?.closest("#messages, #tabs, .pager, #report-info") && getSelection().isCollapsed)) {
         draw(true);
       } else {
         const n = posts.size - shown;
@@ -1002,7 +1093,8 @@ async function poll() {
     $("live").setAttribute("data-error", "");
     $("live").textContent = "Board unavailable · retrying";
   }
-  setTimeout(poll, 2000);
+  pollTimer = setTimeout(poll,refresh ? 0 : 2000);
+  refresh = false;
 }
 if (snapshot) {
   ingest(snapshot);

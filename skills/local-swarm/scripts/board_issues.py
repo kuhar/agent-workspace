@@ -12,10 +12,14 @@ STATUSES = ("open", "in_progress", "closed")
 
 
 def issue_id(text):
-    return int(text.removeprefix("#"))
+    key = text.removeprefix("#")
+    return int(key) if key.isdecimal() else key
 
 
 def priority(text):
+    names = ("critical", "high", "medium", "low", "backlog")
+    if text.lower() in names:
+        return names.index(text.lower())
     number = int(text.lower().removeprefix("p"))
     if not 0 <= number <= 4:
         raise ValueError("priority must be 0-4")
@@ -30,9 +34,33 @@ def arguments(commands):
         "--json", action="store_true", help="compact JSON (the default)"
     )
     parser = commands.add_parser(
-        "issue", aliases=["br"], parents=[common], help="create or track a shared issue"
+        "issue",
+        aliases=["br", "bug"],
+        parents=[common],
+        help="track shared issues (bug defaults to -t bug)",
     )
     actions = parser.add_subparsers(dest="action", required=True)
+    load = actions.add_parser(
+        "import",
+        aliases=["import-beads"],
+        parents=[common],
+        help="copy a Beads SQLite snapshot",
+    )
+    load.add_argument("--beads", "--from-beads", action="store_true")
+    load.add_argument("--from", choices=["beads"])
+    load.add_argument(
+        "path", help="beads.db, .beads directory or workspace containing it"
+    )
+    comment = actions.add_parser(
+        "comment", parents=[common], help="alias for comments add"
+    )
+    comment.add_argument("id", type=issue_id)
+    comment.add_argument("text")
+    comment.set_defaults(operation="add", message=None)
+    block = actions.add_parser("block", parents=[common], help="alias for dep add")
+    block.add_argument("id", type=issue_id)
+    block.add_argument("--by", required=True, dest="needs", type=issue_id)
+    block.set_defaults(operation="add")
     for name in (
         "create",
         "update",
@@ -45,38 +73,58 @@ def arguments(commands):
         "ready",
         "search",
     ):
-        cmd = actions.add_parser(name, parents=[common])
+        aliases = {"create": ["new"], "close": ["resolve"]}.get(name, [])
+        cmd = actions.add_parser(name, parents=[common], aliases=aliases)
         if name == "create":
+            cmd.add_argument("--from", dest="author", default=argparse.SUPPRESS)
             title = cmd.add_mutually_exclusive_group(required=True)
             title.add_argument("title", nargs="?")
             title.add_argument("--title", dest="title_flag")
             desc = cmd.add_mutually_exclusive_group()
             desc.add_argument("-d", "--description", "--body", default="")
             desc.add_argument("--description-file", help="path or - for stdin")
-            cmd.add_argument("-l", "--labels", action="append", default=[])
+            cmd.add_argument("-l", "--labels", "--label", action="append", default=[])
             cmd.add_argument("--parent", type=issue_id)
             cmd.add_argument(
                 "--silent", action="store_true", help="print the issue ID alone"
             )
         if name in ("create", "update", "list", "ready", "search"):
-            cmd.add_argument("-p", "--priority", type=priority)
+            cmd.add_argument(
+                "-p",
+                "--priority",
+                type=priority,
+                help="0–4, P0–P4 or critical/high/medium/low/backlog",
+            )
             cmd.add_argument("-t", "--type", dest="issue_type")
             cmd.add_argument(
                 "-s",
                 "--status",
+                type=lambda s: s.replace("-", "_"),
                 choices=STATUSES
                 + (("blocked", "ready") if name in ("list", "search") else ()),
             )
         if name in ("update", "close", "reopen", "show"):
             cmd.add_argument("id", type=issue_id)
+        if name == "show":
+            cmd.add_argument(
+                "--history",
+                action="store_true",
+                help="include post history (the default)",
+            )
         if name == "update":
+            cmd.add_argument("--blocked-by", dest="needs", type=issue_id)
+            cmd.set_defaults(operation="add")
             note = cmd.add_mutually_exclusive_group()
             note.add_argument("--notes")
             note.add_argument("--append-notes", action="append")
             cmd.add_argument("--add-label", action="append", default=[])
             cmd.add_argument("--remove-label", action="append", default=[])
+        if name in ("create", "close", "reopen"):
+            cmd.add_argument("--ref", "--message", type=int, help="cite a board post")
         if name in ("close", "reopen"):
-            cmd.add_argument("-r", "--reason", default="")
+            reason = cmd.add_mutually_exclusive_group()
+            reason.add_argument("-r", "--reason", "--note", default="")
+            reason.add_argument("explanation", nargs="?")
         if name in ("list", "ready", "search"):
             cmd.add_argument(
                 "-a", "--all", action="store_true", help="include closed issues"
@@ -87,7 +135,7 @@ def arguments(commands):
             cmd.add_argument("--limit", type=int, default=100, help="0 means all")
             cmd.add_argument("--offset", type=int, default=0)
             if name == "search":
-                cmd.add_argument("text")
+                cmd.add_argument("text", nargs="+")
         if name == "comments":
             cmd.add_argument("operation", choices=("add", "list"))
             cmd.add_argument("id", type=issue_id)
@@ -98,6 +146,23 @@ def arguments(commands):
             cmd.add_argument("id", type=issue_id)
             cmd.add_argument("needs", nargs="?", type=issue_id)
             cmd.add_argument("-t", "--type", choices=["blocks"])
+
+
+def normalize(a):
+    a.action = {
+        "new": "create",
+        "resolve": "close",
+        "comment": "comments",
+        "block": "dep",
+        "import-beads": "import",
+    }.get(a.action, a.action)
+    if a.cmd == "bug" and a.action == "create" and a.issue_type is None:
+        a.issue_type = "bug"
+    if a.action == "search":
+        a.text = " ".join(a.text)
+    if a.action in ("close", "reopen"):
+        a.reason = a.reason or a.explanation or ""
+    a.cmd = "issue"
 
 
 def states(posts):
@@ -125,8 +190,19 @@ def require(issues, i):
     return issues[i]
 
 
+def resolve_ids(issues, a):
+    for key in ("id", "parent", "needs"):
+        name = getattr(a, key, None)
+        if isinstance(name, str):
+            i = next((n for n, s in issues.items() if s.get("source_id") == name), None)
+            if i is None:
+                raise ValueError(f"unknown issue {name}")
+            setattr(a, key, i)
+
+
 def inspect(posts, a):
     issues = states(posts)
+    resolve_ids(issues, a)
     roots = {p["id"]: p for p in posts if p["id"] in issues}
 
     def summary(i):
@@ -145,7 +221,8 @@ def inspect(posts, a):
             return [summary(i) for i in issue["needs"]]
         if a.action == "comments":
             return [p for p in thread if "issue" not in p]
-        notes = []
+        original = roots[a.id].get("imported", {})
+        notes = [original["notes"]] if original.get("notes") else []
         for p in thread:
             action = p.get("issue", {}).get("note")
             if action == "set":
@@ -156,7 +233,7 @@ def inspect(posts, a):
         return [
             {
                 **summary(a.id),
-                "description": thread[0]["body"],
+                "description": thread[0]["body"][: original.get("description_length")],
                 "posts": thread,
                 "children": children,
                 "notes": "\n".join(notes),
@@ -253,6 +330,12 @@ def dependency(issues, a, state):
 
 def change(db, a):
     """Called under the same writer lock as the resulting post."""
+    if getattr(a, "ref", None) is not None:
+        if not db.execute("SELECT 1 FROM posts WHERE id=?", (a.ref,)).fetchone():
+            raise ValueError(f"unknown reference #{a.ref}")
+        attr = "description" if a.action == "create" else "reason"
+        text = getattr(a, attr)
+        setattr(a, attr, (text + "\n" if text else "") + f"See #{a.ref}")
     if a.action == "create":
         state = {
             "status": a.status or "open",
@@ -262,7 +345,9 @@ def change(db, a):
             "labels": sorted(labels(a.labels)),
         }
         if a.parent is not None:
-            require(current(db), a.parent)
+            issues = current(db)
+            resolve_ids(issues, a)
+            require(issues, a.parent)
             state["parent"] = a.parent
         return (
             a.title or a.title_flag or "",
@@ -272,6 +357,7 @@ def change(db, a):
         )
 
     issues = current(db)
+    resolve_ids(issues, a)
     state = dict(require(issues, a.id))
     state.pop("note", None)
     previous = dict(state)
@@ -294,6 +380,9 @@ def change(db, a):
             (set(state["labels"]) | labels(a.add_label)) - labels(a.remove_label)
         )
         body = "Issue updated."
+        if a.needs is not None:
+            dependency(issues, a, state)
+            body = f"Depends on #{a.needs}"
         if a.notes is not None:
             state["note"] = "set"
             body = a.notes

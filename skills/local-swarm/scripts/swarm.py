@@ -36,6 +36,7 @@ def prepare(args):
     for name in (
         "board.py",
         "board_issues.py",
+        "board_import.py",
         "board_search.py",
         "board_search.js",
         "swarm.py",
@@ -44,6 +45,9 @@ def prepare(args):
         "viewer.html",
     ):
         shutil.copyfile(HERE / name, run / name)
+    (run / "board.py").chmod(0o700)
+    (run / "bin").mkdir()
+    (run / "bin" / "board").symlink_to("../board.py")
     with (run / "test_board.log").open("w") as log:
         subprocess.run(
             [sys.executable, run / "test_board.py"],

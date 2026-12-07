@@ -8,7 +8,7 @@ from pathlib import Path
 
 from board_search import blocked, fields, results, search
 
-STATUSES = ("open", "in_progress", "closed")
+STATUSES = ("open", "in_progress", "deferred", "closed")
 
 
 def issue_id(text):
@@ -144,7 +144,9 @@ def arguments(commands):
         if name == "dep":
             cmd.add_argument("operation", choices=("add", "remove", "rm", "list"))
             cmd.add_argument("id", type=issue_id)
-            cmd.add_argument("needs", nargs="?", type=issue_id)
+            need = cmd.add_mutually_exclusive_group()
+            need.add_argument("needs", nargs="?", type=issue_id)
+            need.add_argument("--blocked-by", dest="needs_flag", type=issue_id)
             cmd.add_argument("-t", "--type", choices=["blocks"])
 
 
@@ -160,6 +162,8 @@ def normalize(a):
         a.issue_type = "bug"
     if a.action == "search":
         a.text = " ".join(a.text)
+    if a.action == "dep" and a.needs is None:
+        a.needs = a.needs_flag
     if a.action in ("close", "reopen"):
         a.reason = a.reason or a.explanation or ""
     a.cmd = "issue"
@@ -398,7 +402,7 @@ def change(db, a):
             state["close_reason"] = a.reason
     if state["status"] != "closed":
         state.pop("close_reason", None)
-    elif blocked(state, issues):
+    elif blocked(state, issues, direct=True):
         raise ValueError("cannot close an issue with unresolved blockers")
     if state == previous:
         raise ValueError("no change to issue")

@@ -70,6 +70,7 @@ def snapshot(source, run):
 
 def records(data):
     items = {}
+    now = datetime.now(timezone.utc)
     for row in data["issues"]:
         if row.get("deleted_at") or row["status"] == "tombstone":
             continue
@@ -89,6 +90,14 @@ def records(data):
         description = row.get("description") or ""
         extra = {"updated_at": updated}
         parts = [description] if description else []
+        if row.get("defer_until"):
+            until = stamp(row["defer_until"])
+            if (
+                state["status"] in ("open", "in_progress")
+                and datetime.fromisoformat(until) > now
+            ):
+                state["status"] = "deferred"
+            parts.append("Deferred until " + until)
         for k, title in (
             ("design", "Design"),
             ("acceptance_criteria", "Acceptance criteria"),

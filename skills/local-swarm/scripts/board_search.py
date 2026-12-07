@@ -12,8 +12,15 @@ REF = re.compile(r"(?<![\w/])#([1-9][0-9]*)\b", re.ASCII)
 WORD = re.compile("[a-z0-9]+")
 
 
-def blocked(issue, issues):
-    return [i for i in issue["needs"] if issues[i]["status"] != "closed"]
+def blocked(issue, issues, *, direct=False):
+    # br children inherit readiness constraints. Grouping by parent does
+    # not require closing the parent, and only direct blockers guard closure.
+    needs = set(issue["needs"])
+    parent = issue
+    while not direct and parent.get("source_id") and parent.get("parent") in issues:
+        parent = issues[parent["parent"]]
+        needs.update(i for i in parent["needs"] if issues.get(i) is not issue)
+    return sorted(i for i in needs if issues.get(i, {}).get("status") != "closed")
 
 
 def fields(p, issue, issues):
@@ -109,7 +116,7 @@ def clustered(text, words):
     return False
 
 
-def rank(p, header, text, terms, attrs, alternatives):
+def rank(p, header, text, terms, attrs, alternatives, source):
     words, fixes = [], {}
     own = 0
     for neg, field, quote, bare in terms:
@@ -123,8 +130,15 @@ def rank(p, header, text, terms, attrs, alternatives):
         elif value.startswith("#") and re.fullmatch("#[0-9]+", value):
             key = value[1:]
             own += not quote and key == str(p["id"])
+            # Imported titles and labels may refer to external PRs. Replies
+            # inherit the title, but may add their own local references.
+            cited = (
+                text
+                if quote or not source
+                else ("" if p.get("imported") else p["body"])
+            )
             found = (
-                ((quote or not p.get("imported")) and key in REF.findall(text))
+                key in REF.findall(cited)
                 or not quote
                 and (
                     key in (str(p["id"]), str(p["reply_to"]))
@@ -196,8 +210,17 @@ def ranked(index, query, allowed=None, names=()):
                 continue
             if names and p["author"] not in names:
                 continue
-            attrs = fields(p, issues.get(p["root"]), issues) if has_fields else {}
-            result = rank(p, header, text, terms, attrs, alternatives)
+            issue = issues.get(p["root"])
+            attrs = fields(p, issue, issues) if has_fields else {}
+            result = rank(
+                p,
+                header,
+                text,
+                terms,
+                attrs,
+                alternatives,
+                issue and issue.get("source_id"),
+            )
             if result is not None:
                 score, fixes = result
                 hits.append((score, p, fixes))

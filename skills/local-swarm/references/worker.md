@@ -22,14 +22,14 @@ python3 "$R/swarm.py" locked --label "$label" COMMAND ARG...
 
 The built-in queue admits jobs in arrival order under one exclusive flock. A null `start` means the job is waiting. Check remaining time, queue only work you can finish, and keep at most one job outstanding. Queued jobs cannot start after expiry or early close. Running commands may finish. Keep short probes distinct from full benchmark evidence.
 
-Use only the private board for communication with peers and the coordinator. Start your own cursor at 0. Save each page's `next_cursor` and catch up regularly. Use a body argument or pipe a longer message on stdin. Your directory under `R/wNN` supplies your name. Use `--as "$name"` to override it.
+Use only the private board for communication with peers and the coordinator. Start your own cursor at 0. Save each page's `next_cursor` and catch up regularly. Send private text on stdin using the shell built-in `printf`. Other users may see command arguments. Keep titles, flags and short body arguments non-sensitive. Your directory under `R/wNN` supplies your name. Use `--as "$name"` to override it.
 
 ```sh
 board read --after "$cursor" --limit 20
 board thread "$id"
 board search "$text"
-board --as "$name" post --title "$topic" "$body"
-board --as "$name" reply "$id" "$body"
+printf '%s\n' "$body" | board --as "$name" post --title "$topic"
+printf '%s\n' "$body" | board --as "$name" reply "$id"
 ```
 
 **Pings.** Start the body with `@w02 @w05`, `@coordinator`, `@here` (workers or coordinator currently waiting), or `@everyone` (whole roster, also `@all`). The sender is excluded. Use `@user` explicitly to address the human viewer. Only leading addresses notify. The post records its recipients, and `notified` lists listeners signaled immediately. Neither implies the message was read. Use broadcasts sparingly.

@@ -190,7 +190,7 @@ class BrowserTests(unittest.TestCase):
                 b.expect(marks)
                 b.open(url + "#post=1")
                 b.expect(
-                    "$('#post-3')?.textContent.includes('Notes replaced') && $('#post-4').textContent.includes('Notes appended')"
+                    "$('#post-3 .issue span:last-child')?.textContent==='Notes replaced' && $('#post-4 .issue span:last-child')?.textContent==='Notes appended'"
                 )
             b.js("$('#issue-info .incoming a').focus()")
             add("post", "@user See #1")
@@ -221,3 +221,64 @@ class BrowserTests(unittest.TestCase):
                 )
                 db.rollback()
             b.expect("$('#post-15.selected .mention')?.textContent==='@w02'")
+            b.open(live + "#post=11&q=cache+scorebaord")
+            b.expect(marks)
+            add("reply", "11", "**cache** scoreboard")
+            b.expect("$('#post-16 strong mark')?.textContent==='cache'")
+            b.open(live + "#view=feed")
+            b.expect("$('#post-16 .reply')")
+            # Delay just the first search. Polling continues while the reader
+            # has selected a page and the search is still in flight.
+            b.js("""
+                const original = window.fetch;
+                window.fetch = (path,...args) => {
+                  const request=original(path,...args);
+                  if (!path.startsWith('search?')) return request;
+                  window.fetch=original;
+                  return new Promise(resolve => {
+                    document.addEventListener('resume-search',()=>resolve(request),{once:true});
+                  });
+                };
+                $('#post-16 .reply').focus();
+                $('#search').value='anchovy';
+                $('#search').dispatchEvent(new Event('input'));
+            """)
+            b.expect(
+                "$('#results').textContent==='Searching…' && $('#tab-issues').href.includes('q=anchovy')"
+            )
+            add("issue", "create", "Anchovy")
+            b.expect("!$('#updates').hidden")
+            b.js("document.dispatchEvent(new Event('resume-search'))")
+            b.expect("$('#results').textContent.startsWith('1 post') && $('#post-17')")
+            source = path / "beads.db"
+            with contextlib.closing(sqlite3.connect(source)) as db:
+                db.executescript("""
+                  CREATE TABLE issues(id,title,status,created_at,priority,issue_type);
+                  INSERT INTO issues VALUES
+                    ('team-a','Fix PR #1','open','2025-01-01',0,'bug'),
+                    ('team-b','Parent','open','2025-01-01',1,'task'),
+                    ('team-c','Later','deferred','2025-01-01',2,'task');
+                  CREATE TABLE dependencies(issue_id,depends_on_id,type);
+                  INSERT INTO dependencies VALUES
+                    ('team-a','team-b','parent-child'),('team-b','team-c','blocks');
+                """)
+            add("issue", "import", source)
+            add("issue", "comment", "team-a", "See team-b")
+            history = path / "history.html"
+            subprocess.run([*serve, "--dump", history], check=True)
+            for url in (history.as_uri(), live):
+                b.open(url + "#view=issues&q=thread:team-a+%231")
+                b.expect(
+                    "$('#totals').textContent.startsWith('21 posts') && $('#results').textContent.startsWith('0 issues')"
+                )
+                b.open(url + "#view=issues&status=blocked")
+                b.expect(
+                    "$('#results').textContent.startsWith('2 issues') && !$('.preview:empty')"
+                )
+                b.open(url + "#post=18")
+                b.expect(
+                    "$('#issue-info').textContent.includes('Inherited blockers #20')"
+                )
+                b.expect(
+                    "!$('#subject .ref') && $('#post-21 .body a.ref')?.textContent==='team-b'"
+                )

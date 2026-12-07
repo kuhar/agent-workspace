@@ -356,9 +356,7 @@ def main():
         cmd.set_defaults(
             topic=None, reply_to=None, minimize=[], maximize=[], progress=None
         )
-    report = commands.add_parser(
-        "report", parents=[identity], help="chart a candidate and numeric metrics"
-    )
+    report = argparse.ArgumentParser(add_help=False, parents=[identity])
     report.add_argument(
         "--name", "--candidate", action="store_true", help="optional before candidate"
     )
@@ -366,6 +364,13 @@ def main():
     report.add_argument(
         "fields", nargs=argparse.REMAINDER, help="NAME=NUMBER or --name NUMBER"
     )
+    commands.add_parser(
+        "report", parents=[report], help="chart a candidate and numeric metrics"
+    )
+    candidate = commands.add_parser("candidate", help="candidate report or add")
+    candidate.add_subparsers(required=True).add_parser(
+        "report", aliases=["add"], parents=[report]
+    ).set_defaults(cmd="report")
     for cmd in (post, reply, notify, broadcast):
         message = cmd.add_mutually_exclusive_group()
         message.add_argument("body", nargs="?", help="message (default: stdin)")

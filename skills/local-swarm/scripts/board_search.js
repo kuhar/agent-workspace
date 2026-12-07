@@ -6,7 +6,13 @@ const termsOf = query => [...query.matchAll(
 const refsOf = text => [...text.matchAll(/(?<![\w/])#([1-9]\d*)\b/g)].map(m => m[1]);
 const wordsOf = text => text.match(/[a-z0-9]+/g) || [];
 function blocked(issue, issues) {
-  return issue.needs.filter(i => issues.get(i)?.status !== "closed");
+  const needs = new Set(issue.needs);
+  let parent = issue;
+  while (parent?.source_id && parent.parent) {
+    parent = issues.get(parent.parent);
+    for (const i of parent?.needs || []) if (issues.get(i) !== issue) needs.add(i);
+  }
+  return [...needs].filter(i => issues.get(i)?.status !== "closed");
 }
 function statuses(issue, issues) {
   if (!issue) return [];
@@ -65,7 +71,9 @@ function offlineSearch(posts, issues, query, allowed) {
       } else if (/^#\d+$/.test(value)) {
         const key = value.slice(1);
         own += !quote && key === String(p.id);
-        found = ((quote || !p.imported) && (p.index.refs.has(key) || issue?.labels.some(s => refsOf(s).includes(key)))) ||
+        const cited = quote || !source ? p.index.refs.has(key) || issue?.labels.some(s => refsOf(s).includes(key)) :
+          !p.imported && refsOf(p.body).includes(key);
+        found = cited ||
           (!quote && (key === String(p.id) || key === String(p.reply_to)
             || key === String(p.issue?.parent) || p.issue?.needs.some(i => String(i) === key)));
       } else {

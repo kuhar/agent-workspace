@@ -72,6 +72,39 @@ class CollaborationTests(unittest.TestCase):
         )
         self.assertTrue(all("progress" not in p for p in rows[2:]))
 
+    def test_imported_readiness_and_external_references(self):
+        self.send("Board #1")
+        src = self.run_dir.parent / "beads.db"
+        db = sqlite3.connect(src)
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE issues(id,title,status,created_at,issue_type,priority,defer_until);
+          INSERT INTO issues VALUES
+            ('a-parent','Project','open','2024-01-02','epic',0,NULL),
+            ('a-child','Fix PR #1','open','2024-01-02','task',0,NULL),
+            ('a-blocker','Blocked task','open','2024-01-02','task',1,NULL),
+            ('a-future','Later','open','2024-01-02','task',2,'2999-01-01');
+          CREATE TABLE dependencies(issue_id,depends_on_id,type);
+          INSERT INTO dependencies VALUES
+            ('a-child','a-parent','parent-child'),('a-parent','a-blocker','blocks');
+        """)
+        self.issue("import", src)
+        self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-blocker"])
+        child = self.issue("show", "a-child")[0]
+        self.assertEqual(
+            child["blocked_by"], [self.issue("show", "a-blocker")[0]["id"]]
+        )
+        self.issue("close", "a-blocker")
+        self.assertEqual(len(self.issue("ready")), 2)
+        self.issue("comment", "a-child", "queued")
+        self.assertFalse(self.issue("search", "#1")["issues"])
+        self.assertEqual(self.issue("search", '"#1"')["issues"][0]["id"], child["id"])
+        note = self.issue("comment", "a-child", "Board reference #1")
+        self.assertEqual(
+            [p["id"] for p in self.call("search", "thread:a-child #1")["posts"]],
+            [note["id"]],
+        )
+
     def test_wal_import_is_atomic_and_silent(self):
         self.send("Existing board")
         src = self.run_dir.parent / "beads.db"

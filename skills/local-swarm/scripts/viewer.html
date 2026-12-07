@@ -233,7 +233,7 @@ footer{font-size:13px}
       <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
       <select id="state" aria-label="Issue status" hidden>
         <option value="">All issues</option><option value="open">Open</option><option value="in_progress">In progress</option>
-        <option value="ready">Ready</option><option value="blocked">Blocked</option><option value="closed">Closed</option>
+        <option value="ready">Ready</option><option value="blocked">Blocked</option><option value="deferred">Deferred</option><option value="closed">Closed</option>
       </select>
     </div>
     <div class="line tips">
@@ -641,13 +641,13 @@ function body(text, words = [], imported = false, recipients) {
 
 function badges(state, current = true) {
   const row = el("div","issue meta");
-  const status = {open:"Open", closed:"Closed", in_progress:"In progress",blocked:"Blocked"}[state.status] ?? state.status;
+  const status = {open:"Open", closed:"Closed", in_progress:"In progress",blocked:"Blocked",deferred:"Deferred"}[state.status] ?? state.status;
   if (state.source_id) row.append(el("span","num",state.source_id));
   row.append(el("span","badge " + state.status,status),
     el("strong","","P" + state.priority), state.issue_type);
   if (current && state.status !== "blocked" && statuses(state,issues).includes("blocked")) row.append(el("span","badge blocked","Blocked"));
   for (const s of state.labels) row.append(el("span","badge",s));
-  if (!current && state.note) row.append(state.note === "append" ? "Notes appended" : "Notes replaced");
+  if (!current && state.note) row.append(el("span","",state.note === "append" ? "Notes appended" : "Notes replaced"));
   return row;
 }
 function links(node, title, ids) {
@@ -664,6 +664,7 @@ function issueInfo(p) {
   if (state.source_id) links(info,"Beads references",sourceRefs.get(state.source_id)?.filter(i => i !== p.root));
   links(info,"Children",[...issues.keys()].filter(i => issues.get(i).parent === p.root));
   links(info,"Depends on",state.needs);
+  if (state.source_id) links(info,"Inherited blockers",blocked(state,issues).filter(i => !state.needs.includes(i)));
   links(info,"Required by",[...issues.keys()].filter(i => issues.get(i).needs.includes(p.root)));
   return info;
 }
@@ -711,7 +712,7 @@ function preview(match) {
   highlight(excerpt,text,words,"preview");
   summary.append(title);
   if (issues.has(match.root)) summary.append(badges(issues.get(match.root)));
-  summary.append(excerpt);
+  if (text.trim()) summary.append(excerpt);
   const latest = el("div", "latest"), meta = el("div", "meta");
   meta.append(by(newest.author), ref(newest.id));
   latest.append(meta, stamp(newest));
@@ -817,6 +818,23 @@ async function matches(view, current) {
   searchHits = {rows,marked,corrections};
   return searchHits;
 }
+function navigation(view) {
+  const counts = {threads:threads.size, feed:posts.size, issues:issues.size,
+    submissions:[...threads.values()].filter(t => submission(t[0])).length};
+  for (const [key, label] of Object.entries(views)) {
+    let a = $("tab-"+key);
+    if (!a) {
+      a = el("a","",label);
+      a.id = "tab-"+key;
+      a.append(el("span","num"));
+      $("tabs").append(a);
+    }
+    a.href = url({view:key, page:null, topic:null, status:null});
+    a.lastChild.textContent = fmt(counts[key]);
+    if (key === view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+}
 function showList(view, hits) {
   const {names,topic,q,allowed} = scope(view);
   filters(names, topic, q);
@@ -831,15 +849,6 @@ function showList(view, hits) {
   sort.options[2].hidden = feed;
   sort.value = active ? "active" : searching && !best ? "latest" : "";
   sort.title = active ? "Most replies first, then latest activity" : sort.selectedOptions[0].textContent;
-  const counts = {threads:threads.size, feed:posts.size, issues:issues.size,
-    submissions:[...threads.values()].filter(t => submission(t[0])).length};
-  $("tabs").replaceChildren();
-  for (const [key, label] of Object.entries(views)) {
-    const a = link(url({view:key, page:null, topic:null, status:null}), label);
-    a.append(el("span", "num", fmt(counts[key])));
-    if (key === view) a.setAttribute("aria-current", "page");
-    $("tabs").append(a);
-  }
   $("topic").hidden = view === "submissions" || tracker;
   $("state").hidden = !tracker;
   const corrections = hits?.corrections || new Set();
@@ -910,14 +919,14 @@ async function draw(live = false) {
   const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
   const focus = posts.get(Number(params.get("post")));
   const append = live && focus && $("post-" + focus.id)?.classList.contains("selected");
-  const current = params;
+  const current = params, through = cursor;
   let hits;
   list.removeAttribute("aria-busy");
-  if (!append) {
-    if (posts.size && params.get("q")?.trim()) hits = await matches(view,current);
-    if (params !== current) return;
-    highlights = hits?.marked || new Map();
-  }
+  if (!focus) navigation(view);
+  if (posts.size && params.get("q")?.trim()) hits = await matches(view,current);
+  if (params !== current) return;
+  if (through !== cursor) return draw(live);
+  highlights = hits?.marked || new Map();
   if (!focus) $("issue-info").replaceChildren();
   const slot = $(focus ? "thread-inbox" : "inbox-slot");
   if ($("mentions").parentNode !== slot) slot.append($("mentions"));

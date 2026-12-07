@@ -150,7 +150,7 @@ def records(data):
             continue
         kind, dep = row["type"], row["depends_on_id"]
         state = item["state"]
-        if kind == "blocks":
+        if kind in ("blocks", "waits-for", "conditional-blocks"):
             if dep not in items:
                 raise ValueError(f"missing blocker {dep}")
             state["needs"].append(dep)

@@ -174,7 +174,12 @@ def normalize(a):
 
 
 def states(posts):
-    return {p["root"]: p["issue"] for p in posts if "issue" in p}
+    # Derive child lists once per snapshot. Keep immutable post history intact.
+    issues = {p["root"]: dict(p["issue"], children=[]) for p in posts if "issue" in p}
+    for i, state in issues.items():
+        if state.get("parent") in issues:
+            issues[state["parent"]]["children"].append(i)
+    return issues
 
 
 def current(db):
@@ -222,7 +227,7 @@ def inspect(posts, a):
             "blocked_by": blocked(issues[i], issues),
         }
 
-    def detail(i, thread, children):
+    def detail(i, thread):
         original = roots[i].get("imported", {})
         notes = [original["notes"]] if original.get("notes") else []
         for p in thread:
@@ -235,20 +240,15 @@ def inspect(posts, a):
             **summary(i),
             "description": thread[0]["body"][: original.get("description_length")],
             "posts": thread,
-            "children": children,
             "notes": "\n".join(notes),
         }
 
     if a.action == "export":
         threads = {i: [] for i in roots}
-        children = {i: [] for i in roots}
         for p in posts:
             if p["root"] in threads:
                 threads[p["root"]].append(p)
-        for i, state in issues.items():
-            if "parent" in state:
-                children[state["parent"]].append(i)
-        return (detail(i, threads[i], children[i]) for i in roots)
+        return (detail(i, threads[i]) for i in roots)
 
     if hasattr(a, "id"):
         issue = require(issues, a.id)
@@ -257,8 +257,7 @@ def inspect(posts, a):
             return [summary(i) for i in issue["needs"]]
         if a.action == "comments":
             return [p for p in thread if "issue" not in p]
-        children = [i for i, s in issues.items() if s.get("parent") == a.id]
-        return [detail(a.id, thread, children)]
+        return [detail(a.id, thread)]
 
     if a.limit < 0 or a.offset < 0:
         raise ValueError("negative limit or offset")
@@ -420,6 +419,14 @@ def change(db, a):
         state.pop("close_reason", None)
     elif blocked(state, issues, direct=True):
         raise ValueError("cannot close an issue with unresolved blockers")
+    elif (
+        state.get("source_id")
+        and previous["status"] != "closed"
+        and any(
+            s.get("parent") == a.id and s["status"] != "closed" for s in issues.values()
+        )
+    ):
+        raise ValueError("close unfinished children before closing a Beads parent")
     if state == previous:
         raise ValueError("no change to issue")
     return None, a.id, body, state

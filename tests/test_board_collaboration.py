@@ -122,7 +122,9 @@ class CollaborationTests(unittest.TestCase):
             child["blocked_by"], [self.issue("show", "a-blocker")[0]["id"]]
         )
         self.issue("close", "a-blocker")
-        self.assertEqual(len(self.issue("ready")), 2)
+        self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-child"])
+        self.issue("close", "a-child")
+        self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-parent"])
         self.assertEqual(self.issue("show", "a-current")[0]["status"], "in_progress")
         self.issue("comment", "a-child", "queued")
         self.assertFalse(self.issue("search", "#1")["issues"])
@@ -163,23 +165,27 @@ class CollaborationTests(unittest.TestCase):
           CREATE TABLE issues(id, title, description, created_at, issue_type, priority, status, notes);
           INSERT INTO issues VALUES
             ('a-b','Guard','@everyone see #1','2024-01-01','bug',1,'open','Check'),
-            ('a-p','Parent','','2024-01-02','epic',0,'open',NULL);
+            ('a-p','Parent','','2024-01-02','epic',0,'open',NULL),
+            ('a-g','Gate','','2024-01-03','task',2,'open',NULL);
           CREATE TABLE comments(id, issue_id, author, created_at, text);
           INSERT INTO comments VALUES(1, 'a-b','w03','2024-01-03','@everyone a-p');
           CREATE TABLE labels(issue_id, label);
           INSERT INTO labels VALUES('a-b','cache');
           CREATE TABLE dependencies(issue_id, depends_on_id, type);
-          INSERT INTO dependencies VALUES ('a-b','a-p','parent-child'),('a-b','a-p','blocks');
+          INSERT INTO dependencies VALUES ('a-b','a-p','parent-child'),
+            ('a-b','a-g','waits-for'),('a-p','a-g','conditional-blocks');
         """)
         files = {p: p.read_bytes() for p in src.parent.glob("beads.db*")}
         self.assertTrue(src.with_name("beads.db-wal") in files)
         stats = self.issue("import", "--beads", src)
-        self.assertEqual(stats, {"issues": 2, "comments": 1, "external_links": 0})
+        self.assertEqual(stats, {"issues": 3, "comments": 1, "external_links": 0})
         self.assertEqual(files, {p: p.read_bytes() for p in files})
         child = self.issue("show", "a-b")[0]
         self.assertEqual(child["id"], 2)
         self.assertEqual(child["parent"], 4)
-        self.assertEqual(child["blocked_by"], [4])
+        self.assertEqual(child["blocked_by"], [5])
+        self.assertEqual(child["needs"], [5])
+        self.assertEqual(self.issue("show", 4)[0]["needs"], [5])
         self.assertEqual(child["description"], "@everyone see #1")
         self.assertEqual(
             self.issue("search", "label:cache id:a-b")["issues"][0]["id"], 2
@@ -190,11 +196,14 @@ class CollaborationTests(unittest.TestCase):
         exported = subprocess.check_output([*self.cli, "issue", "export"]).splitlines()
         self.assertEqual(
             [json.loads(line) for line in exported],
-            [child, self.issue("show", "a-p")[0]],
+            [child, self.issue("show", "a-p")[0], self.issue("show", "a-g")[0]],
         )
         with self.assertRaises(subprocess.CalledProcessError):
             self.issue("close", "a-b")
-        self.issue("close", 4)
+        self.issue("close", 5)
+        self.assertEqual(self.issue("show", 4)[0]["blocked_by"], [2])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("close", 4)
         self.issue("update", "a-b", "--append-notes", "Again")
         self.assertEqual(self.issue("show", 2)[0]["notes"], "Check\nAgain")
         self.assertEqual(self.issue("ready")[0]["source_id"], "a-b")
@@ -377,10 +386,10 @@ class CollaborationTests(unittest.TestCase):
             engine = (SCRIPTS / "board_search.js").read_text()
             engine += """
                 const {posts,queries} = JSON.parse(require('fs').readFileSync(0));
-                const issues = new Map();
+                const issues = new Map(), children = new Map();
                 for (const p of posts) {
-                  if (p.issue) issues.set(p.root,p.issue);
-                  p.index=indexPost(p);
+                  if (p.issue) trackIssue(issues,children,p);
+                  p.index=indexPost(p,issues.get(p.root));
                 }
                 console.log(JSON.stringify(queries.map(q =>
                   offlineSearch(posts,issues,q,posts).map(([id]) => id))));

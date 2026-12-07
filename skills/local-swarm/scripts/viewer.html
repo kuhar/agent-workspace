@@ -140,7 +140,7 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
 #new{margin-left:auto}
 #send:disabled{opacity:.5}
 #error{overflow-wrap:anywhere}
-.incoming a{margin-right:7px}
+.incoming a{display:inline-block;margin-right:7px}
 .reply{font-weight:600}
 .post time,.end{margin-left:auto}
 .body{white-space:pre-wrap;line-height:1.65;margin-top:8px}
@@ -305,7 +305,7 @@ dark.onchange = setTheme;
 setTheme();
 
 const posts = new Map(), threads = new Map(), authors = new Set(), topics = new Set();
-const issues = new Map(), incoming = new Map(), sourceIDs = new Map(), sourceRefs = new Map();
+const issues = new Map(), children = new Map(), incoming = new Map(), sourceIDs = new Map(), sourceRefs = new Map();
 // Match known Beads IDs only, including children like br-a1b.2.
 const sourcePattern = /\b[\w]+(?:[-.][\w]+)+\b/g;
 const views = {threads: "Threads", feed: "Feed", submissions: "Submissions", issues: "Issues"};
@@ -658,7 +658,7 @@ function badges(state, current = true) {
 function links(node, title, ids) {
   if (!ids?.length) return;
   const row = el("div","incoming note",title+" ");
-  for (const i of ids) row.append(ref(i));
+  for (const i of ids) row.append(ref(i)," ");
   node.append(row);
 }
 function issueInfo(p) {
@@ -667,9 +667,9 @@ function issueInfo(p) {
   info.append(badges(state));
   if (state.parent) links(info,"Parent",[state.parent]);
   if (state.source_id) links(info,"Beads references",sourceRefs.get(state.source_id)?.filter(i => i !== p.root));
-  links(info,"Children",[...issues.keys()].filter(i => issues.get(i).parent === p.root));
+  links(info,"Children",state.children);
   links(info,"Depends on",state.needs);
-  if (state.source_id) links(info,"Inherited blockers",blocked(state,issues).filter(i => !state.needs.includes(i)));
+  if (state.source_id) links(info,"Blocked by",blocked(state,issues).filter(i => !state.needs.includes(i)));
   links(info,"Required by",[...issues.keys()].filter(i => issues.get(i).needs.includes(p.root)));
   return info;
 }
@@ -917,7 +917,7 @@ function showThread(p, view, live) {
   for (const row of group.slice(list.childElementCount)) list.append(post(row, true));
   const selected = $("post-" + p.id);
   const references = incoming.get(p.id) || [], row = selected.querySelector(".incoming");
-  if (row) for (const id of references.slice(row.childElementCount)) row.append(ref(id));
+  if (row) for (const id of references.slice(row.childElementCount)) row.append(ref(id)," ");
   else links(selected,"Referenced by",references);
   if (!live) {
     selected.classList.add("selected");
@@ -989,7 +989,11 @@ document.addEventListener("click", e => {
     metric.selectedIndex = 0;
     if (!location.hash) draw();
   }
-  if (a && a.href === location.href && params.has("post")) $("post-" + params.get("post")).scrollIntoView();
+  if (a?.href === location.href && params.has("post") && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+    const selected = $("post-" + params.get("post"));
+    selected?.focus({preventScroll:true});
+    selected?.scrollIntoView();
+  }
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && picker.open) { picker.open = false; $("chosen").focus(); }
@@ -1069,7 +1073,7 @@ function ingest(data) {
       $("mentions").textContent = "@user · " + fmt(++mentions);
       $("mentions").title = "Posts addressed to you";
     }
-    if (p.issue) issues.set(p.root,p.issue);
+    if (p.issue) trackIssue(issues,children,p);
     if (p.issue?.source_id) sourceIDs.set(p.issue.source_id,p.root);
     p.summary = record(p);
     p.index = indexPost(p,issues.get(p.root));

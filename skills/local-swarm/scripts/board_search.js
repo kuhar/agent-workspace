@@ -5,8 +5,18 @@ const termsOf = query => [...query.matchAll(
   .map(term => term.map(s => s?.toLowerCase()));
 const refsOf = text => [...text.matchAll(/(?<![\w/])#([1-9]\d*)\b/g)].map(m => m[1]);
 const wordsOf = text => text.match(/[a-z0-9]+/g) || [];
+// Parents may arrive after their children, even across update pages.
+function trackIssue(issues, children, p) {
+  function group(id) {
+    if (!children.has(id)) children.set(id,[]);
+    return children.get(id);
+  }
+  if (p.id === p.root && p.issue.parent) group(p.issue.parent).push(p.root);
+  issues.set(p.root,{...p.issue,children:group(p.root)});
+}
 function blocked(issue, issues) {
   const needs = new Set(issue.needs);
+  if (issue.source_id && issue.issue_type === "epic") for (const i of issue.children) needs.add(i);
   let parent = issue;
   while (parent?.source_id && parent.parent) {
     parent = issues.get(parent.parent);

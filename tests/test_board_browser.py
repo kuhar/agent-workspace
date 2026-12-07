@@ -211,6 +211,8 @@ class BrowserTests(unittest.TestCase):
                 b.expect(
                     "$('#post-3 .issue span:last-child')?.textContent==='Notes replaced' && $('#post-4 .issue span:last-child')?.textContent==='Notes appended'"
                 )
+                b.js("const a=$('#post-4 .meta a.ref');a.focus();a.click()")
+                b.expect("document.activeElement.id==='post-1'")
             b.js("$('#issue-info .incoming a').focus()")
             add("post", "@user See #1")
             b.expect("!$('#thread-inbox #mentions').hidden")
@@ -292,7 +294,7 @@ class BrowserTests(unittest.TestCase):
                   CREATE TABLE issues(id,title,status,created_at,priority,issue_type);
                   INSERT INTO issues VALUES
                     ('team-a','Fix PR #1','open','2025-01-01',0,'bug'),
-                    ('team-b','Parent','open','2025-01-01',1,'task'),
+                    ('team-b','Parent','open','2025-01-01',1,'epic'),
                     ('team-c','Later','deferred','2025-01-01',2,'task');
                   ALTER TABLE issues ADD COLUMN description;
                   UPDATE issues SET description='External PR #20' WHERE id='team-b';
@@ -314,14 +316,13 @@ class BrowserTests(unittest.TestCase):
                     "$('#results').textContent.startsWith('2 issues') && !$('.preview:empty')"
                 )
                 b.open(url + "#post=18")
-                b.expect(
-                    "$('#issue-info').textContent.includes('Inherited blockers #20')"
-                )
+                b.expect("$('#issue-info').textContent.includes('Blocked by #20')")
                 b.expect(
                     "!$('#subject .ref') && $('#post-21 .body a.ref')?.textContent==='team-b'"
                 )
                 b.open(url + "#post=19&q=%2320")
                 b.expect("$('#post-19 .body') && !$('#post-19 mark')")
+                b.expect("$('#issue-info').textContent.includes('Blocked by #18')")
                 b.open(url + "#post=19&q=%22%2320%22")
                 b.expect("$('#post-19 .body mark')?.textContent==='#20'")
             b.open(live + "#view=feed&q=cache")
@@ -339,3 +340,11 @@ class BrowserTests(unittest.TestCase):
             )
             b.js("$('#updates').click()")
             b.expect("$('#post-22 .reply')")
+            b.send(
+                "WebDriver:SetWindowRect", {"width": 360, "height": 800, "x": 0, "y": 0}
+            )
+            b.open(live + "#post=19")
+            for _ in range(26):
+                add("reply", "22", "See team-b")
+            b.expect("""$('#issue-info a[href*="post=48"]')""")
+            b.expect("document.documentElement.scrollWidth <= innerWidth")

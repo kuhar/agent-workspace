@@ -16,6 +16,8 @@ def blocked(issue, issues, *, direct=False):
     # br children inherit readiness constraints. Grouping by parent does
     # not require closing the parent, and only direct blockers guard closure.
     needs = set(issue["needs"])
+    if not direct and issue.get("source_id") and issue["issue_type"] == "epic":
+        needs.update(issue["children"])
     parent = issue
     while not direct and parent.get("source_id") and parent.get("parent") in issues:
         parent = issues[parent["parent"]]

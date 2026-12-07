@@ -169,6 +169,25 @@ class BrowserTests(unittest.TestCase):
                 b.open(url + "#q=%231")
                 b.expect("""$('a.preview[href*="post=11"] mark')?.textContent==='#1'""")
                 b.js("""$('a.preview[href*="post=11"]').click()""")
+                b.expect("document.activeElement.id==='post-11'")
+                b.send(
+                    "WebDriver:PerformActions",
+                    {
+                        "actions": [
+                            {
+                                "type": "key",
+                                "id": "keyboard",
+                                "actions": [
+                                    {"type": "keyDown", "value": "\ue004"},
+                                    {"type": "keyUp", "value": "\ue004"},
+                                ],
+                            }
+                        ]
+                    },
+                )
+                b.expect(
+                    "document.activeElement.closest('.post')?.id==='post-11' && document.activeElement.tagName==='A'"
+                )
                 b.expect(
                     "$('#post-11 .body mark')?.textContent==='#1' && document.querySelectorAll('.body mark').length===1"
                 )
@@ -241,7 +260,7 @@ class BrowserTests(unittest.TestCase):
             b.expect("$('#post-16 .reply')")
             # Delay just the first search. Polling continues while the reader
             # has selected a page and the search is still in flight.
-            b.js("""
+            hold_search = """
                 const original = window.fetch;
                 window.fetch = (path,...args) => {
                   const request=original(path,...args);
@@ -251,10 +270,15 @@ class BrowserTests(unittest.TestCase):
                     document.addEventListener('resume-search',()=>resolve(request),{once:true});
                   });
                 };
+            """
+            b.js(
+                hold_search
+                + """
                 $('#post-16 .reply').focus();
                 $('#search').value='anchovy';
                 $('#search').dispatchEvent(new Event('input'));
-            """)
+            """
+            )
             b.expect(
                 "$('#results').textContent==='Searching…' && $('#tab-issues').href.includes('q=anchovy')"
             )
@@ -300,3 +324,18 @@ class BrowserTests(unittest.TestCase):
                 b.expect("$('#post-19 .body') && !$('#post-19 mark')")
                 b.open(url + "#post=19&q=%22%2320%22")
                 b.expect("$('#post-19 .body mark')?.textContent==='#20'")
+            b.open(live + "#view=feed&q=cache")
+            b.expect(
+                "$('#post-11 .reply') && !$('#messages').hasAttribute('aria-busy')"
+            )
+            b.js(hold_search + "document.activeElement.blur();window.scrollTo(0,0)")
+            add("post", "--title", "Next", "Another cache result")
+            b.expect("$('#messages').hasAttribute('aria-busy')")
+            b.js(
+                "$('#post-11 .reply').focus({preventScroll:true});document.dispatchEvent(new Event('resume-search'))"
+            )
+            b.expect(
+                "!$('#updates').hidden && document.activeElement===$('#post-11 .reply')"
+            )
+            b.js("$('#updates').click()")
+            b.expect("$('#post-22 .reply')")

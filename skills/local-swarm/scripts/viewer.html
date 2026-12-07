@@ -240,7 +240,7 @@ footer{font-size:13px}
       <details><summary>Search tips</summary>
         <p>All words must match one post, in any order. Try <code>"cache miss" -failed</code>. If nothing matches, unknown words of at least five letters can match a single typo. Quotes keep text literal.</p>
         <p>Try <code>from:w01 to:w02</code>, <code>topic:submission</code>, <code>has:progress</code>, <code>has:ping</code> or <code>has:issue</code>.</p>
-        <p><code>#42</code> includes replies and references. Use <code>"#42"</code> for explicit mentions, <code>id:42</code> for the post or <code>thread:42</code> for its discussion. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
+        <p><code>#42</code> includes replies and references. Use <code>"#42"</code> for explicit mentions, <code>id:42</code> for the post or <code>thread:42</code> for the discussion starting at #42. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
       </details>
       <span id="inbox-slot" aria-live="polite"><a id="mentions" href="#view=feed&amp;q=to%3Auser" hidden></a></span>
       <button id="new" class="primary" hidden>New thread</button>
@@ -782,7 +782,7 @@ function scope(view) {
     && (!status || statuses(issues.get(p.root),issues).includes(status));
   return {names,topic,q,allowed,status};
 }
-async function matches(view, current) {
+async function matches(view, current, live) {
   const {status,names,topic,q,allowed} = scope(view);
   const query = (status ? "status:" + status + " " : "") + q;
   const args = new URLSearchParams({through:cursor,q:query,view,topic});
@@ -795,7 +795,7 @@ async function matches(view, current) {
   else {
     list.setAttribute("aria-busy","true");
     const slow = setTimeout(() => {
-      if (params === current) $("results").textContent = "Searching…";
+      if (!live && params === current) $("results").textContent = "Searching…";
     },200);
     try {
       const response = await fetch("search?"+key, {signal:AbortSignal.timeout(3000)});
@@ -921,13 +921,25 @@ function showThread(p, view, live) {
   else links(selected,"Referenced by",references);
   if (!live) {
     selected.classList.add("selected");
+    selected.tabIndex = -1;
+    selected.focus({preventScroll:true});
     if (p.id !== p.root) selected.scrollIntoView();
   }
+}
+function deferUpdates() {
+  // Keep rows stable while the reader is interacting with them.
+  if (!shown || !$("thread-nav").hidden ||
+      (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open &&
+        !document.activeElement?.closest("#messages, #tabs, .pager, #report-info") && getSelection().isCollapsed)) return false;
+  const n = posts.size - shown;
+  $("updates").textContent = fmt(n) + (n === 1 ? " new post" : " new posts") + " · Latest ↑";
+  $("updates").hidden = false;
+  return true;
 }
 async function draw(live = false) {
   // Never let an unchanged poll invalidate a slower search. matches()
   // catches up to the newest cursor before publishing results.
-  if (live && list.hasAttribute("aria-busy")) return;
+  if (live && (deferUpdates() || list.hasAttribute("aria-busy"))) return;
   params = new URLSearchParams(location.hash.slice(1));
   const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
   const focus = posts.get(Number(params.get("post")));
@@ -935,10 +947,10 @@ async function draw(live = false) {
   const current = params, through = cursor;
   let hits;
   list.removeAttribute("aria-busy");
-  if (!focus) navigation(view);
-  if (posts.size && params.get("q")?.trim()) hits = await matches(view,current);
-  if (params !== current) return;
-  if (!focus && through !== cursor) navigation(view);
+  if (!focus && !live) navigation(view);
+  if (posts.size && params.get("q")?.trim()) hits = await matches(view,current,live);
+  if (params !== current || (live && deferUpdates())) return;
+  if (!focus && (live || through !== cursor)) navigation(view);
   highlights = hits?.marked || new Map();
   bareIDs = hits?.ids || new Set();
   if (!focus) $("issue-info").replaceChildren();
@@ -1094,18 +1106,7 @@ async function poll() {
       ingest(data);
     } while (data.more);
     if (sent && posts.has(sent)) openSent();
-    else if (posts.size > shown) {
-      // Never shuffle rows out from under someone reading an older page.
-      if (!shown || !$("thread-nav").hidden ||
-          (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open &&
-            !document.activeElement?.closest("#messages, #tabs, .pager, #report-info") && getSelection().isCollapsed)) {
-        draw(true);
-      } else {
-        const n = posts.size - shown;
-        $("updates").textContent = fmt(n) + (n === 1 ? " new post" : " new posts") + " · Latest ↑";
-        $("updates").hidden = false;
-      }
-    }
+    else if (posts.size > shown) draw(true);
     $("live").removeAttribute("data-error");
     if (data.archive) {
       $("live").textContent = "Archive";

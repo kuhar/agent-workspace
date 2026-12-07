@@ -19,9 +19,10 @@ def blocked(issue, issues, *, direct=False):
     if not direct and issue.get("source_id") and issue["issue_type"] == "epic":
         needs.update(issue["children"])
     parent = issue
-    while not direct and parent.get("source_id") and parent.get("parent") in issues:
+    while not direct and parent.get("parent") in issues:
         parent = issues[parent["parent"]]
-        needs.update(i for i in parent["needs"] if issues.get(i) is not issue)
+        if parent.get("source_id"):
+            needs.update(i for i in parent["needs"] if issues.get(i) is not issue)
     return sorted(i for i in needs if issues.get(i, {}).get("status") != "closed")
 
 

@@ -80,6 +80,15 @@ class Browser:
         print(self.js("return document.body.innerText.slice(0,350)"))
         raise ValueError(cond)
 
+    def tab(self, reverse=False):
+        keys = ["\ue008", "\ue004"] if reverse else ["\ue004"]
+        actions = [{"type": "keyDown", "value": key} for key in keys]
+        actions.extend({"type": "keyUp", "value": key} for key in reversed(keys))
+        self.send(
+            "WebDriver:PerformActions",
+            {"actions": [{"type": "key", "id": "keyboard", "actions": actions}]},
+        )
+
     def open(self, url):
         self.send("WebDriver:Navigate", {"url": url})
 
@@ -170,21 +179,7 @@ class BrowserTests(unittest.TestCase):
                 b.expect("""$('a.preview[href*="post=11"] mark')?.textContent==='#1'""")
                 b.js("""$('a.preview[href*="post=11"]').click()""")
                 b.expect("document.activeElement.id==='post-11'")
-                b.send(
-                    "WebDriver:PerformActions",
-                    {
-                        "actions": [
-                            {
-                                "type": "key",
-                                "id": "keyboard",
-                                "actions": [
-                                    {"type": "keyDown", "value": "\ue004"},
-                                    {"type": "keyUp", "value": "\ue004"},
-                                ],
-                            }
-                        ]
-                    },
-                )
+                b.tab()
                 b.expect(
                     "document.activeElement.closest('.post')?.id==='post-11' && document.activeElement.tagName==='A'"
                 )
@@ -348,3 +343,10 @@ class BrowserTests(unittest.TestCase):
                 add("reply", "22", "See team-b")
             b.expect("""$('#issue-info a[href*="post=48"]')""")
             b.expect("document.documentElement.scrollWidth <= innerWidth")
+            b.open(live + "#post=36")
+            b.expect("document.activeElement.id==='post-36'")
+            for _ in range(5):
+                b.tab(reverse=True)
+                b.expect(
+                    "document.activeElement.getBoundingClientRect().top >= $('#thread-nav').getBoundingClientRect().bottom"
+                )

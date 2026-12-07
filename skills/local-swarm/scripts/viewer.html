@@ -108,7 +108,8 @@ input[type=checkbox]{accent-color:var(--teal)}
 #bottom{justify-content:center;margin:20px}
 #messages{border:1px solid var(--line);border-radius:11px;background:var(--surface);overflow:clip}
 #messages>*+*{border-top:1px solid var(--line)}
-article,.columns,.empty{padding:15px 20px;overflow-wrap:anywhere;scroll-margin-top:74px}
+article,.columns,.empty{padding:15px 20px;overflow-wrap:anywhere}
+#thread-nav:not([hidden]) ~ * :is(article,a,button){scroll-margin-top:74px}
 .thread,.columns{display:grid;grid-template-columns:minmax(0,1fr) 74px 182px;gap:24px;align-items:center}
 .columns{padding-block:8px;color:var(--soft);background:var(--stripe);font-size:13px}
 .replies{text-align:center}
@@ -164,7 +165,8 @@ footer{font-size:13px}
   #search{flex-basis:100%}#picker,#topic,#state{flex:1}input,select,textarea{font-size:16px}
   .pager select{font-size:13px}.status .pager{margin-left:0}
   .tabs{gap:0 12px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
-  article{padding:13px;scroll-margin-top:105px}
+  article{padding:13px}
+  #thread-nav:not([hidden]) ~ * :is(article,a,button){scroll-margin-top:105px}
   #name{order:1;border:0;padding:0;flex-basis:100%}
   #legend{justify-content:center}
   #zone{margin:0;flex-basis:100%;text-align:center}
@@ -669,7 +671,7 @@ function issueInfo(p) {
   if (state.source_id) links(info,"Beads references",sourceRefs.get(state.source_id)?.filter(i => i !== p.root));
   links(info,"Children",state.children);
   links(info,"Depends on",state.needs);
-  if (state.source_id) links(info,"Blocked by",blocked(state,issues).filter(i => !state.needs.includes(i)));
+  links(info,"Blocked by",blocked(state,issues).filter(i => !state.needs.includes(i)));
   links(info,"Required by",[...issues.keys()].filter(i => issues.get(i).needs.includes(p.root)));
   return info;
 }

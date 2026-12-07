@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from board_search import blocked, fields, results, search
@@ -329,22 +330,32 @@ def prepare(a):
         )
 
 
+def check_dependencies(issues):
+    """Check all closure constraints, including children of imported parents."""
+    graph = TopologicalSorter()
+    for key, state in issues.items():
+        graph.add(key, *state["needs"])
+        parent = state.get("parent")
+        if parent in issues and issues[parent].get("source_id"):
+            graph.add(parent, key)
+    try:
+        graph.prepare()
+    except CycleError as error:
+        raise ValueError(
+            "cyclic dependency: " + " -> ".join(map(str, error.args[1]))
+        ) from None
+
+
 def dependency(issues, a, state):
     require(issues, a.needs)
     needs = set(state["needs"])
     if a.operation == "add":
-        stack, visited = [a.needs], set()
-        while stack:
-            i = stack.pop()
-            if i == a.id:
-                raise ValueError("cyclic dependency")
-            if i not in visited:
-                visited.add(i)
-                stack.extend(issues[i]["needs"])
         needs.add(a.needs)
     else:
         needs.discard(a.needs)
     state["needs"] = sorted(needs)
+    if a.operation == "add":
+        check_dependencies({**issues, a.id: state})
 
 
 def change(db, a):

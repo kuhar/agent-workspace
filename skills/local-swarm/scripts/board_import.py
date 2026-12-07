@@ -6,8 +6,9 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from datetime import datetime, timezone
-from graphlib import TopologicalSorter
 from pathlib import Path
+
+from board_issues import check_dependencies
 
 
 def stamp(raw):
@@ -159,10 +160,7 @@ def records(data):
         else:
             item["parts"].append(f"{kind} {dep}")
             unlinked += dep not in items
-    TopologicalSorter({k: v["state"]["needs"] for k, v in items.items()}).prepare()
-    TopologicalSorter(
-        {k: [v["state"]["parent"]] for k, v in items.items() if "parent" in v["state"]}
-    ).prepare()
+    check_dependencies({k: v["state"] for k, v in items.items()})
     return sorted(
         items.values(), key=lambda v: (v["updated"], v["state"]["source_id"])
     ), unlinked

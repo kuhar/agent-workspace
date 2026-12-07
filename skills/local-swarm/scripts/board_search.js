@@ -18,9 +18,9 @@ function blocked(issue, issues) {
   const needs = new Set(issue.needs);
   if (issue.source_id && issue.issue_type === "epic") for (const i of issue.children) needs.add(i);
   let parent = issue;
-  while (parent?.source_id && parent.parent) {
+  while (parent?.parent) {
     parent = issues.get(parent.parent);
-    for (const i of parent?.needs || []) if (issues.get(i) !== issue) needs.add(i);
+    if (parent?.source_id) for (const i of parent.needs) if (issues.get(i) !== issue) needs.add(i);
   }
   return [...needs].filter(i => issues.get(i)?.status !== "closed");
 }

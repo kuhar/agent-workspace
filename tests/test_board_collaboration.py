@@ -116,12 +116,18 @@ class CollaborationTests(unittest.TestCase):
             ('a-child','a-parent','parent-child'),('a-parent','a-blocker','blocks');
         """)
         self.issue("import", src)
+        added = self.issue("create", "Another check", "--parent", "a-parent")["id"]
         self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-blocker"])
         child = self.issue("show", "a-child")[0]
+        self.assertEqual(
+            self.issue("show", added)[0]["blocked_by"], child["blocked_by"]
+        )
         self.assertEqual(
             child["blocked_by"], [self.issue("show", "a-blocker")[0]["id"]]
         )
         self.issue("close", "a-blocker")
+        self.assertFalse(self.issue("show", added)[0]["blocked_by"])
+        self.issue("close", added)
         self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-child"])
         self.issue("close", "a-child")
         self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-parent"])
@@ -154,6 +160,33 @@ class CollaborationTests(unittest.TestCase):
         self.assertIn("Check permission", posts[0]["body"])
         self.assertIn("Pass all tests", posts[0]["body"])
         self.assertNotIn("Private", str(posts))
+
+    def test_cycles_with_imported_parents_are_rejected_on_import_and_update(self):
+        src = self.run_dir.parent / "beads.db"
+        db = sqlite3.connect(src)
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE issues(id,title,created_at,status,issue_type,priority);
+            INSERT INTO issues VALUES
+                ('a-p','Release','2025-01-01','open','epic',1),
+                ('a-v','Validate','2025-01-01','open','task',2),
+                ('a-u','Publish','2025-01-01','open','task',2);
+            CREATE TABLE dependencies(issue_id,depends_on_id,type);
+            INSERT INTO dependencies VALUES
+                ('a-v','a-p','parent-child'),('a-u','a-p','blocks'),('a-v','a-u','blocks');
+        """)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("import", src)
+        self.assertFalse(self.call("feed")["posts"])
+        db.execute("DELETE FROM dependencies WHERE depends_on_id='a-u'")
+        db.commit()
+        self.issue("import", src)
+        before = self.call("feed")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("update", "a-v", "--blocked-by", "a-u")
+        self.assertEqual(before, self.call("feed"))
+        for key in ("a-v", "a-p", "a-u"):
+            self.issue("close", key)
 
     def test_wal_import_is_atomic_and_silent(self):
         self.send("Existing board")

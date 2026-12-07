@@ -35,6 +35,9 @@ def prepare(args):
     run = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
     for name in (
         "board.py",
+        "board_issues.py",
+        "board_search.py",
+        "board_search.js",
         "swarm.py",
         "test_board.py",
         "serve_board.py",
@@ -54,6 +57,7 @@ def prepare(args):
     (run / QUEUE.name).mkdir()
     state = {
         "name": args.name,
+        "agents": args.agents,
         "waiting": [f"w{i:02}" for i in range(1, args.agents + 1)],
         "seconds": args.seconds,
         "arrival_timeout": args.arrival_timeout,

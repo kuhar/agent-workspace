@@ -84,7 +84,7 @@ class BoardViewerTests(unittest.TestCase):
             (Request(url + "board.sqlite3"), 404),
             (Request(url + "updates?after=-1"), 400),
             (Request(url + "updates", headers={"Host": "example.com"}), 403),
-            (Request(url, method="POST"), 501),
+            (Request(url, method="POST"), 405),
         ]:
             with self.assertRaises(HTTPError) as error:
                 http.open(request, timeout=5)

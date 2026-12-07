@@ -30,9 +30,9 @@ h2{font-size:20px}
 a,button{color:var(--teal);text-decoration:none}
 a:hover,button:hover{text-decoration:underline}
 button,summary,select,label{cursor:pointer}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 button{background:none;border:none;padding:0;color:var(--teal)}
-input,select,#chosen{background:var(--surface);border:1px solid var(--border);border-radius:8px;min-width:0;padding:8px 12px}
+input,select,#chosen,textarea{background:var(--surface);border:1px solid var(--border);border-radius:8px;min-width:0;padding:8px 12px}
 :focus-visible{outline:3px solid #168785;outline-offset:2px}
 .num,.by,.ref,.sha{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .shell{max-width:1130px;margin:auto;padding:0 clamp(16px,4vw,40px)}
@@ -90,7 +90,7 @@ header .line{gap:10px}
 .tabs .num{margin-left:5px;font-size:12px;padding:2px 6px;background:var(--active);border-radius:7px}
 .filters{margin-top:16px;gap:8px}
 #search{flex:1}
-#picker,#topic{width:21%;min-width:0}
+#picker,#topic,#state{width:21%;min-width:0}
 #picker{position:relative}
 #chosen{list-style:none;text-overflow:ellipsis;padding-right:30px;white-space:nowrap;overflow:hidden}
 #chosen::after{content:"⌄";position:absolute;right:14px}
@@ -121,6 +121,27 @@ article,.columns,.empty{padding:15px 20px;overflow-wrap:anywhere;scroll-margin-t
 a.preview:hover{text-decoration:none;color:var(--text)}
 .latest time{display:block;margin-top:5px;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
 .note{color:var(--soft)}
+.tips{font-size:13px;color:var(--soft);margin-top:10px}
+.tips summary{color:var(--teal);width:fit-content}
+.tips code{color:var(--text)}
+mark{color:var(--dark);background:#ffe290;border-radius:2px}
+.issue,.pings,.incoming{margin-top:8px}
+.issue{gap:6px;overflow-wrap:anywhere}
+.badge{border-radius:5px;padding:1px 6px;background:var(--stripe)}
+.badge.open,.badge.in_progress{background:var(--active);color:var(--teal)}
+.badge.blocked{color:#8c521c;background:#ffedcf}
+#issue-info:not(:empty){margin-bottom:16px}
+#compose{color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  width:min(540px,94vw);max-height:90vh;padding:20px}
+#compose::backdrop{background:#10273199}
+#compose form{display:grid;gap:12px}
+#compose textarea{width:100%;resize:vertical;min-height:120px}
+.primary{background:var(--teal);color:var(--paper);border-radius:7px;padding:6px 12px;font-weight:600}
+#new{margin-left:auto}
+#send:disabled{opacity:.5}
+#error{overflow-wrap:anywhere}
+.incoming a,.pings a{margin-right:7px}
+.reply{font-weight:600}
 .post time,.end{margin-left:auto}
 .body{white-space:pre-wrap;line-height:1.65;margin-top:8px}
 .sha,.ref{font-size:.9em}
@@ -138,9 +159,9 @@ footer{font-size:13px}
   .latest{display:flex;flex-wrap:wrap;gap:7px;grid-column:1;grid-row:2;align-items:center}.latest time{margin:0}
   .replies{font-size:12px;color:var(--soft)}.replies::after{content:" replies"}
   .replies.single::after{content:" reply"}
-  #search{flex-basis:100%}#picker,#topic{flex:1}input,select{font-size:16px}
+  #search{flex-basis:100%}#picker,#topic,#state{flex:1}input,select,textarea{font-size:16px}
   .pager select{font-size:13px}.status .pager{margin-left:0}
-  .tabs{gap:14px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
+  .tabs{gap:0 12px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
   article{padding:13px;scroll-margin-top:105px}
   #name{order:1;border:0;padding:0;flex-basis:100%}
   #legend{justify-content:center}
@@ -198,7 +219,7 @@ footer{font-size:13px}
   <div id="controls">
     <nav class="tabs" id="tabs" aria-label="Views"></nav>
     <div class="filters">
-      <input id="search" type="search" placeholder="Search text, commit or #post" aria-label="Search posts">
+      <input id="search" type="search" maxlength="1000" placeholder="Search words, commits or #IDs" aria-label="Search posts and issues">
       <details id="picker">
         <summary id="chosen">All agents</summary>
         <div class="menu">
@@ -208,11 +229,24 @@ footer{font-size:13px}
         </div>
       </details>
       <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
+      <select id="state" aria-label="Issue status" hidden>
+        <option value="">All issues</option><option value="open">Open</option><option value="in_progress">In progress</option>
+        <option value="ready">Ready</option><option value="blocked">Blocked</option><option value="closed">Closed</option>
+      </select>
+    </div>
+    <div class="line tips">
+      <details><summary>Search tips</summary>
+        <p>All words must match one post, in any order. Try <code>"cache miss" -failed</code>. If nothing matches, unknown words of at least five letters can match a single typo. Quotes keep text literal.</p>
+        <p>Try <code>from:w01 to:w02</code>, <code>topic:submission</code>, <code>has:progress</code>, <code>has:ping</code> or <code>has:issue</code>.</p>
+        <p><code>#42</code> includes references and replies. Use <code>id:42</code> or <code>thread:42</code> to narrow it. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
+      </details>
+      <a id="mentions" href="#view=feed&amp;q=to%3Auser" hidden></a>
+      <button id="new" class="primary" hidden>New thread</button>
     </div>
     <div class="line status">
       <span id="results" aria-live="polite"></span>
       <select id="sort" aria-label="Thread order">
-        <option value="">Latest activity</option>
+        <option value="">Latest activity</option><option value="latest" hidden>Latest activity</option>
         <option value="active">Most active</option>
       </select>
       <a id="reset" hidden>Clear filters</a>
@@ -222,14 +256,26 @@ footer{font-size:13px}
   <nav class="line" id="thread-nav" hidden><a id="back"></a><span id="thread-count" class="note"></span>
     <a id="latest" class="end">Latest post ↓</a></nav>
   <h2 id="subject" hidden></h2>
+  <div id="issue-info"></div>
   <div id="messages"></div>
   <nav class="pager" id="bottom" aria-label="Pages"></nav>
   <button id="updates" hidden></button>
-  <footer><span id="totals"></span> · Private · Read-only · Times shown in your local time zone</footer>
+  <footer><span id="totals"></span> · Private · <span id="access">Read-only</span> · Times shown in your local time zone</footer>
 </main>
+<dialog id="compose" aria-labelledby="compose-title">
+  <form id="form">
+    <h2 id="compose-title"></h2>
+    <input id="subject-input" maxlength="200" placeholder="Topic" aria-label="Topic">
+    <textarea id="draft" rows="6" required placeholder="Write a message…" aria-label="Message"></textarea>
+    <p class="note">Posting as <strong>user</strong>. Start with @w01, @here or @everyone to ping. Link a post or issue with #42.</p>
+    <p id="error" role="alert" hidden></p>
+    <div class="line"><button type="button" id="cancel">Cancel</button><button id="send" class="primary end">Post</button></div>
+  </form>
+</dialog>
 <script type="application/json" id="snapshot">@DATA@</script>
 <script nonce="@NONCE@">
 "use strict";
+@SEARCH@
 const $ = id => document.getElementById(id);
 const snapshot = JSON.parse($("snapshot").textContent);
 const dark = matchMedia("(prefers-color-scheme: dark)"), theme = $("theme");
@@ -256,11 +302,12 @@ dark.onchange = setTheme;
 setTheme();
 
 const posts = new Map(), threads = new Map(), authors = new Set(), topics = new Set();
-const views = {threads: "Threads", feed: "Feed", submissions: "Submissions"};
+const issues = new Map(), incoming = new Map();
+const views = {threads: "Threads", feed: "Feed", submissions: "Submissions", issues: "Issues"};
 const pageSize = 25, fmt = n => n.toLocaleString();
 const last = items => items[items.length - 1];
 const list = $("messages"), picker = $("picker");
-let params, cursor = 0, shown = 0;
+let params, cursor = 0, shown = 0, writable = false, mentions = 0;
 
 function el(tag, cls = "", text = "") {
   const node = document.createElement(tag);
@@ -503,40 +550,113 @@ function showProgress(names) {
   } else plotValues();
 }
 
-// Board content is untrusted text. Only references to local posts become links.
-function body(text) {
+// Search excerpts and links are DOM text, never markup or external URLs.
+const lookup = q => "#" + new URLSearchParams({view:"feed", q});
+let highlights = new Map();
+function highlight(node, text, words) {
+  if (!words.length) { node.append(text); return; }
+  const lower = text.toLowerCase();
+  let pos = 0;
+  while (pos < text.length) {
+    let start = text.length, word;
+    for (const w of words) {
+      const i = lower.indexOf(w,pos);
+      if (i >= 0 && i < start) { start = i; word = w; }
+    }
+    node.append(text.slice(pos,start));
+    if (!word) break;
+    pos = start+word.length;
+    node.append(el("mark","",text.slice(start,pos)));
+  }
+}
+function body(text, words = []) {
   const node = el("div", "body");
   let at = 0;
-  for (const m of text.matchAll(/(?<![\w/])#([1-9]\d*)\b|\b[0-9a-f]{8,40}\b/g)) {
-    node.append(text.slice(at, m.index));
-    if (m[1] && posts.has(Number(m[1]))) node.append(ref(Number(m[1])));
-    else if (!m[1] && /[a-f]/.test(m[0])) node.append(el("span", "sha", m[0]));
-    else node.append(m[0]);
+  for (const m of text.matchAll(/(?<![\w/])#([1-9]\d*)\b|\b[0-9a-f]{7,40}\b/g)) {
+    highlight(node,text.slice(at,m.index),words);
+    let anchor;
+    if (m[1] && posts.has(Number(m[1]))) anchor = link(target(Number(m[1])),"","ref");
+    else if (!m[1] && /[a-f]/.test(m[0])) anchor = link(lookup(m[0].slice(0,7)),"","sha");
+    if (anchor) node.append(anchor);
+    highlight(anchor || node,m[0],words);
     at = m.index + m[0].length;
   }
-  node.append(text.slice(at));
+  highlight(node,text.slice(at),words);
   return node;
 }
 
+function badges(state, current = true) {
+  const row = el("div","issue meta");
+  const status = {open:"Open", closed:"Closed", in_progress:"In progress"}[state.status];
+  row.append(el("span","badge " + state.status,status),
+    el("strong","","P" + state.priority), state.issue_type);
+  if (current && statuses(state,issues).includes("blocked")) row.append(el("span","badge blocked","Blocked"));
+  for (const s of state.labels) row.append(el("span","badge",s));
+  return row;
+}
+function links(node, title, ids) {
+  if (!ids?.length) return;
+  const row = el("div","incoming note",title+" ");
+  for (const i of ids) row.append(ref(i));
+  node.append(row);
+}
+function issueInfo(p) {
+  const state = issues.get(p.root), info = $("issue-info");
+  if (!state) return;
+  info.append(badges(state));
+  if (state.parent) links(info,"Parent",[state.parent]);
+  links(info,"Children",[...issues.keys()].filter(i => issues.get(i).parent === p.root));
+  links(info,"Depends on",state.needs);
+  links(info,"Required by",[...issues.keys()].filter(i => issues.get(i).needs.includes(p.root)));
+}
 function post(p, inThread) {
   const item = el("article", "post"), meta = el("div", "meta");
+  const words = highlights.get(p.id) || [];
   item.id = "post-" + p.id;
   meta.append(by(p.author));
   if (!inThread) meta.append(link(target(p.id), p.topic, "topic"));
   if (p.reply_to) meta.append("Reply to", ref(p.reply_to));
   meta.append(stamp(p), ref(p.id));
+  if (writable) {
+    const reply = el("button","reply","Reply");
+    reply.onclick = () => compose(p);
+    meta.append(reply);
+  }
   item.append(meta);
+  if (p.issue) item.append(badges(p.issue,false));
   if (p.summary) item.append(el("p", "num", inThread ? p.summary : reportText(p)));
-  item.append(body(p.body));
+  item.append(body(p.body,words));
+  if (p.recipients) {
+    const count = p.recipients.length, node = el(count > 4 ? "details" : "div","pings note");
+    if (count > 4) node.append(el("summary","","Pinged " + fmt(count) + " participants"));
+    else node.append(count ? "Pinged " : "No recipients");
+    for (const name of p.recipients) node.append(link(lookup("to:"+name),"@"+name));
+    item.append(node);
+  }
   return item;
 }
 function preview(match) {
   const group = threads.get(match.root), first = group[0], newest = last(group);
   const item = el("article", "thread"), summary = el("div"), title = el("div", "title");
-  title.append(link(target(first.id), first.topic, "topic"),
+  const words = highlights.get(match.id) || [];
+  const heading = link(target(params.get("q") ? match.id : first.id),"","topic");
+  highlight(heading,first.topic,words);
+  title.append(heading,
                el("span","note","#" + first.id), by(first.author));
-  const excerpt = match.id === first.id ? "" : match.author + " · #" + match.id + " · ";
-  summary.append(title, link(target(match.id), excerpt + (match.summary ? reportText(match) + " · " : "") + match.body, "preview"));
+  const excerpt = link(target(match.id), match.id === first.id ? "" : match.author + " · #" + match.id + " · ", "preview");
+  const text = (match.summary ? reportText(match,!!words.length) + " · " : "") + match.body;
+  const lower = text.toLowerCase(), found = words.filter(w => lower.includes(w));
+  let near = cluster(lower,found);
+  if (near >= 0) {
+    // Skip repeated words before the tightest part of the passage.
+    const end = Math.max(...found.map(w => lower.indexOf(w,near)));
+    near = Math.min(...found.map(w => lower.lastIndexOf(w,end)));
+  } else if (found.length) near = lower.indexOf(found.sort((a,b) => b.length-a.length)[0]);
+  const start = Math.max(0, near - 20);
+  highlight(excerpt,(start ? "…" : "") + text.slice(start,start+220),words);
+  summary.append(title);
+  if (issues.has(match.root)) summary.append(badges(issues.get(match.root)));
+  summary.append(excerpt);
   const latest = el("div", "latest"), meta = el("div", "meta");
   meta.append(by(newest.author), ref(newest.id));
   latest.append(meta, stamp(newest));
@@ -587,50 +707,112 @@ function filters(names, topic, q) {
   }
   $("topic").value = topic;
   if ($("search").value !== q) $("search").value = q;
-  $("reset").hidden = !(names.length || q || topic);
-  $("reset").href = url({page:null, agent:null, q:null, topic:null});
+  $("state").value = params.get("status") || "";
+  $("reset").hidden = !(names.length || q || topic || $("state").value);
+  $("reset").href = url({page:null, agent:null, q:null, topic:null, status:null});
 }
-function showList(view) {
-  const names = params.getAll("agent"), topic = params.get("topic") || "", q = params.get("q") || "";
+let searchKey, searchHits;
+async function showList(view) {
+  const current = params;
+  const names = params.getAll("agent"), topic = params.get("topic") || "", q = (params.get("q") || "").slice(0,1000);
   filters(names, topic, q);
   showProgress(names);
-  const words = q.toLowerCase().trim().split(/\s+/);
-  const match = p => (!names.length || names.includes(p.author)) &&
-    (!topic || p.topic === topic) && words.every(word => p.search.includes(word));
-  const feed = view === "feed", submissions = Array.from(threads.values()).filter(t => t[0].topic === "submission");
-  const active = params.get("sort") === "active";
-  $("sort").hidden = feed;
-  $("sort").value = active ? "active" : "";
-  $("sort").title = active ? "Most replies first, then latest activity" : "Latest activity first";
-  const counts = {threads:threads.size, feed:posts.size, submissions:submissions.length};
+  const feed = view === "feed", tracker = view === "issues", searching = !!q.trim();
+  const submission = p => p.topic === "submission" && !issues.has(p.root);
+  const active = !feed && params.get("sort") === "active";
+  const best = searching && !active && params.get("sort") !== "latest";
+  const sort = $("sort");
+  sort.hidden = feed && !searching;
+  sort.options[0].textContent = searching ? "Best match" : "Latest activity";
+  sort.options[1].hidden = !searching;
+  sort.options[2].hidden = feed;
+  sort.value = active ? "active" : searching && !best ? "latest" : "";
+  sort.title = active ? "Most replies first, then latest activity" : sort.selectedOptions[0].textContent;
+  const counts = {threads:threads.size, feed:posts.size, issues:issues.size,
+    submissions:[...threads.values()].filter(t => submission(t[0])).length};
   $("tabs").replaceChildren();
   for (const [key, label] of Object.entries(views)) {
-    const a = link(url({view:key, page:null, topic:null}), label);
+    const a = link(url({view:key, page:null, topic:null, status:null}), label);
     a.append(el("span", "num", fmt(counts[key])));
     if (key === view) a.setAttribute("aria-current", "page");
     $("tabs").append(a);
   }
-  $("topic").hidden = view === "submissions";
-  let rows;
-  if (feed) rows = Array.from(posts.values()).filter(match).reverse();
-  else {
-    // Keep the sort key independent of which participant matched the filters.
-    const groups = view === "submissions" ? submissions : Array.from(threads.values());
-    groups.sort((a, b) => (active ? b.length - a.length : 0) || last(b).id - last(a).id);
-    rows = groups.map(t => names.length || q ? t.findLast(match) : t.find(match)).filter(Boolean);
+  $("topic").hidden = view === "submissions" || tracker;
+  $("state").hidden = !tracker;
+  const status = tracker && $("state").value;
+  const allowed = p => (!names.length || names.includes(p.author)) && (!topic || p.topic === topic)
+    && (view !== "submissions" || submission(p)) && (!tracker || issues.has(p.root))
+    && (!status || statuses(issues.get(p.root),issues).includes(status));
+  let rows, corrections = new Set();
+  highlights = new Map();
+  if (searching) {
+    const query = (status ? "status:" + status + " " : "") + q;
+    const args = new URLSearchParams({through:cursor,q:query,view,topic});
+    for (const n of names) args.append("agent",n);
+    const key = args.toString();
+    if (searchKey !== key) {
+      if (snapshot) {
+        searchHits = offlineSearch(posts.values(),issues,query,[...posts.values()].filter(allowed));
+      } else {
+        $("results").textContent = "Searching…";
+        await new Promise(resolve => setTimeout(resolve,120));
+        if (params !== current) return;
+        try {
+          const response = await fetch("search?"+key);
+          if (!response.ok) throw new Error(response.status);
+          const hits = await response.json();
+          if (params !== current) return;
+          searchHits = hits;
+        } catch {
+          if (params !== current) return;
+          $("results").textContent = "Search unavailable";
+          list.replaceChildren();
+          const retry = el("button","empty","Retry search");
+          retry.onclick = () => draw();
+          list.append(retry);
+          return;
+        }
+      }
+      searchKey = key;
+    }
+    const positive = termsOf(q).filter(([,neg,field]) => !neg && !field)
+      .map(([, , ,quoted,bare]) => quoted || bare).filter(Boolean);
+    rows = searchHits.map(([id,fixes]) => {
+      for (const [k,v] of Object.entries(fixes)) corrections.add(k + " → " + v);
+      highlights.set(id,positive.map(w => Object.hasOwn(fixes,w) ? fixes[w] : w));
+      return posts.get(id);
+    });
+  } else {
+    rows = [...posts.values()].filter(allowed);
+    if (names.length) rows.reverse();
+  }
+  if (!feed) {
+    const seen = new Set();
+    rows = rows.filter(p => {
+      if (seen.has(p.root)) return false;
+      seen.add(p.root);
+      return true;
+    });
+    if (!best) rows.sort((p,q) => {
+      const a = threads.get(p.root), b = threads.get(q.root);
+      return (active ? b.length-a.length : 0) || last(b).id-last(a).id;
+    });
+  } else if (!best) {
+    rows.sort((a,b) => b.id-a.id);
   }
   const pages = Math.ceil(rows.length / pageSize);
   const page = Math.max(1, Math.min(parseInt(params.get("page"), 10) || 1, pages));
-  const noun = feed ? "post" : "thread";
+  const noun = feed ? "post" : tracker ? "issue" : "thread";
   $("results").textContent = fmt(rows.length) + " " + noun + (rows.length === 1 ? "" : "s") +
-    (feed ? " · Newest first" : "");
+    (feed && !best ? " · Newest first" : "") +
+    (corrections.size ? " · Approximate matches · " + [...corrections].sort().join(", ") : "");
   pager("top", page, pages);
   pager("bottom", page, pages);
   list.replaceChildren();
   if (!rows.length) list.append(el("p","empty",posts.size ? "No matches in this view." : (snapshot ? "No posts in this snapshot." : "Waiting for the first post…")));
   else if (!feed) {
     const columns = el("div","columns");
-    columns.append("Thread", el("span","replies","Replies"), "Latest post");
+    columns.append(tracker ? "Issue" : "Thread", el("span","replies","Replies"), "Latest post");
     list.append(columns);
   }
   for (const p of rows.slice((page-1)*pageSize, page*pageSize)) {
@@ -642,13 +824,16 @@ function showThread(p, view, live) {
   $("back").href = url({post:null});
   $("back").textContent = "← " + views[view];
   $("thread-count").textContent = fmt(group.length) + (group.length === 1 ? " post" : " posts");
-  $("subject").textContent = "#" + p.root + " · " + p.topic;
+  $("subject").replaceChildren("#" + p.root + " · ", ...body(p.topic).childNodes);
+  issueInfo(p);
   $("latest").href = target(last(group).id);
   // Append replies in place while reading; preserve scroll and text selection.
   if (!live) list.replaceChildren();
   for (const row of group.slice(list.childElementCount)) list.append(post(row, true));
+  const selected = $("post-" + p.id);
+  selected.querySelector(".incoming")?.remove();
+  links(selected,"Referenced by", incoming.get(p.id));
   if (!live) {
-    const selected = $("post-" + p.id);
     selected.classList.add("selected");
     if (p.id !== p.root) selected.scrollIntoView();
   }
@@ -658,6 +843,7 @@ function draw(live = false) {
   const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
   const focus = posts.get(Number(params.get("post")));
   const append = live && focus && !$("thread-nav").hidden;
+  $("issue-info").replaceChildren();
   $("thread-nav").hidden = $("subject").hidden = !focus;
   $("controls").hidden = $("bottom").hidden = !!focus;
   $("updates").hidden = true;
@@ -675,6 +861,7 @@ function filter(diff) {
 }
 $("search").oninput = () => filter({q:$("search").value});
 $("topic").onchange = () => filter({topic:$("topic").value});
+$("state").onchange = () => filter({status:$("state").value});
 $("sort").onchange = () => filter({sort:$("sort").value});
 $("find").oninput = filterNames;
 $("agents").onchange = () => filter({agent:Array.from($("agents").querySelectorAll(":checked"), box=>box.value)});
@@ -705,12 +892,77 @@ document.addEventListener("keydown", e => {
 window.onhashchange = () => { picker.open = false; window.scrollTo(0,0); draw(); };
 $("updates").onclick = () => { window.scrollTo(0,0); filter({}); };
 
+let replying, sent;
+function compose(p) {
+  if (!writable) return;
+  replying = p?.id;
+  $("form").reset();
+  if (p && /^(w\d{2,}|coordinator)$/.test(p.author)) $("draft").value = "@" + p.author + " ";
+  $("compose-title").textContent = p ? "Reply to #" + p.id + " · " + p.author : "New thread";
+  $("subject-input").hidden = !!p;
+  $("subject-input").required = !p;
+  $("error").hidden = true;
+  $("compose").showModal();
+  $(p ? "draft" : "subject-input").focus();
+}
+$("new").onclick = () => compose();
+$("cancel").onclick = () => $("compose").close();
+$("compose").oncancel = e => { if ($("send").disabled) e.preventDefault(); };
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  if (!writable || $("send").disabled) return;
+  const data = {body:$("draft").value};
+  if (replying) data.reply_to = replying;
+  else data.topic = $("subject-input").value.trim();
+  $("send").disabled = $("cancel").disabled = true;
+  try {
+    const response = await fetch("post",{
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || "Post failed (" + response.status + ")");
+    }
+    sent = (await response.json()).id;
+    $("compose").close();
+    $("live").textContent = "Posted #" + sent;
+    if (posts.has(sent)) openSent();
+  } catch (error) {
+    $("error").hidden = false;
+    $("error").textContent = error.message;
+  } finally {
+    $("send").disabled = $("cancel").disabled = false;
+  }
+};
+function openSent() {
+  location.hash = replying ? target(sent) : "#post=" + sent;
+  sent = null;
+}
+
 function ingest(data) {
   $("name").firstChild.textContent = data.name;
   document.title = data.name + " · local-swarm";
+  writable = !snapshot && !!data.write;
+  $("new").hidden = !writable;
+  $("access").textContent = writable ? "Posting as user" : "Read-only";
   for (const p of data.posts) {
+    if (p.recipients?.includes("user")) {
+      $("mentions").hidden = false;
+      $("mentions").textContent = "@user · " + fmt(++mentions);
+      $("mentions").title = "Posts addressed to you";
+    }
+    if (p.issue) issues.set(p.root,p.issue);
     p.summary = record(p);
-    p.search = [p.topic, p.author, "#" + p.id, p.body, p.summary].join(" ").toLowerCase();
+    p.index = indexPost(p);
+    // Replies inherit the topic. Don't repeat the root's outgoing links.
+    const cited = new Set(refsOf((p.id === p.root ? p.topic + "\n" : "") + p.body + "\n" + p.summary));
+    if (p.id === p.root && p.issue?.parent) cited.add(String(p.issue.parent));
+    for (const id of cited) {
+      const key = Number(id);
+      if (key === p.id) continue;
+      if (!incoming.has(key)) incoming.set(key,[]);
+      incoming.get(key).push(p.id);
+    }
     posts.set(p.id, p);
     if (!threads.has(p.root)) threads.set(p.root, []);
     threads.get(p.root).push(p);
@@ -728,7 +980,8 @@ async function poll() {
       data = await response.json();
       ingest(data);
     } while (data.more);
-    if (posts.size > shown) {
+    if (sent && posts.has(sent)) openSent();
+    else if (posts.size > shown) {
       // Never shuffle rows out from under someone reading an older page.
       if (!shown || !$("thread-nav").hidden ||
           (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open && getSelection().isCollapsed)) {

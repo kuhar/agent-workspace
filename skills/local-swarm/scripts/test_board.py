@@ -13,9 +13,9 @@ from contextlib import closing
 
 def check(temp):
     p = pathlib.Path(temp)
-    script = shutil.copyfile(
-        pathlib.Path(__file__).with_name("board.py"), p / "board.py"
-    )
+    script = p / "board.py"
+    for name in ("board.py", "board_issues.py", "board_search.py"):
+        shutil.copyfile(pathlib.Path(__file__).with_name(name), p / name)
     for c in "ab":
         (p / c).mkdir()
 
@@ -66,7 +66,7 @@ def check(temp):
             assert [m["id"] for m in page["posts"]] == [i + 1]
             assert page["next_cursor"] == i + 1
         assert call(c, "feed", "--after", 5) == {"posts": [], "next_cursor": 5}
-        assert call(c, "search", "TESTa")["posts"] == posts
+        assert call(c, "search", "TESTa")["posts"] == posts[::-1]
         assert call(c, "search", "nested")["posts"] == posts[-1:]
         assert "progress" not in posts[0] and "progress" not in posts[-1]
         (row,) = call(c, "search", "variant-" + c)["posts"]

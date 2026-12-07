@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Serve a private, read-only message board or export it to one HTML file."""
+"""Serve a private message board locally or export it to one HTML file."""
 
 import argparse
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -12,7 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from board import read_post
+from board import connect, post, read_post
+from board_issues import states
+from board_search import search
 
 HERE = Path(__file__).resolve().parent
 BATCH = 500
@@ -44,6 +47,9 @@ def updates(db, after, archive, name, limit=BATCH):
 
 def document(snapshot=None):
     page = (HERE / "viewer.html").read_text(encoding="utf-8")
+    page = page.replace(
+        "@SEARCH@", (HERE / "board_search.js").read_text(encoding="utf-8")
+    )
     page = page.replace("@NONCE@", secrets.token_urlsafe(18))
     page = page.replace("@CONNECT@", "'self'" if snapshot is None else "'none'")
     # The HTML parser must never see a closing script tag in a post.
@@ -51,17 +57,52 @@ def document(snapshot=None):
     return page.replace("@DATA@", data)
 
 
-def serve(db, port, archive, name):
+def matches(db, archive, name, args):
+    def get(key):
+        return args.get(key, [""])[0]
+
+    # Keep ranks and issue status consistent with the displayed feed cursor.
+    through = int(get("through"))
+    query = get("q")
+    if through < 0 or len(query) > 1024:
+        raise ValueError("invalid search")
+    rows = updates(db, 0, archive, name, limit=-1)["posts"]
+    rows = [p for p in rows if p["id"] <= through]
+    issues = states(rows)
+    topic, view = get("topic"), get("view")
+    allowed = {
+        p["id"]
+        for p in rows
+        if p["id"] == p["root"]
+        and (not topic or p["topic"] == topic)
+        and (
+            view != "submissions"
+            or p["topic"] == "submission"
+            and p["id"] not in issues
+        )
+        and (view != "issues" or p["id"] in issues)
+    }
+    hits = search(rows, issues, query, allowed, args.get("agent"))
+    return [[p["id"], fixes] for _, p, fixes in hits]
+
+
+def serve(db, port, archive, name, write):
     prefix = "/" + secrets.token_urlsafe(18) + "/"
     page = document()
 
     class Handler(BaseHTTPRequestHandler):
+        def local(self):
+            # A loopback port forward may use a different browser-side port.
+            return re.fullmatch(
+                r"(127\.0\.0\.1|localhost)(:[0-9]{1,5})?", self.headers.get("Host", "")
+            )
+
         def log_message(self, *_args):
             pass  # Keep the private URL out of access logs.
 
-        def respond(self, content_type, content):
+        def respond(self, content_type, content, status=200):
             payload = content.encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
@@ -73,10 +114,7 @@ def serve(db, port, archive, name):
 
         def do_GET(self):
             path, _, query = self.path.partition("?")
-            if self.headers.get("Host", "").partition(":")[0] not in (
-                "127.0.0.1",
-                "localhost",
-            ):
+            if not self.local():
                 self.send_error(403)
                 return
             if path == prefix:
@@ -91,12 +129,70 @@ def serve(db, port, archive, name):
                     return
                 try:
                     data = updates(db, after, archive, name)
+                    data["write"] = write
+                except sqlite3.Error:
+                    self.send_error(503, "Board unavailable")
+                    return
+                self.respond("application/json", json.dumps(data))
+            elif path == prefix + "search":
+                try:
+                    data = matches(db, archive, name, parse_qs(query))
+                except ValueError:
+                    self.send_error(400)
+                    return
                 except sqlite3.Error:
                     self.send_error(503, "Board unavailable")
                     return
                 self.respond("application/json", json.dumps(data))
             else:
                 self.send_error(404)
+
+        def do_POST(self):
+            if not write:
+                self.send_error(405)
+                return
+            if (
+                not self.local()
+                or self.headers.get("Origin") != "http://" + self.headers["Host"]
+            ):
+                self.send_error(403)
+                return
+            if self.path != prefix + "post":
+                self.send_error(404)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if (
+                    not 0 < length <= 65536
+                    or self.headers.get_content_type() != "application/json"
+                ):
+                    raise ValueError("expected JSON up to 64 KiB")
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or set(data) not in (
+                    {"topic", "body"},
+                    {"reply_to", "body"},
+                ):
+                    raise ValueError("send a topic or a reply ID and a body")
+                if not isinstance(data["body"], str) or not data["body"].strip():
+                    raise ValueError("invalid body")
+                if "topic" in data and (
+                    not isinstance(data["topic"], str) or len(data["topic"]) > 200
+                ):
+                    raise ValueError("invalid topic")
+                if "reply_to" in data and (
+                    type(data["reply_to"]) is not int
+                    or not 0 < data["reply_to"] < 2**63
+                ):
+                    raise ValueError("invalid reply ID")
+                with connect(db.parent) as conn:
+                    result = post(conn, db.parent, "user", **data)
+            except (ValueError, RecursionError) as exc:
+                self.respond("application/json", json.dumps({"error": str(exc)}), 400)
+                return
+            except (OSError, sqlite3.Error):
+                self.send_error(503, "Board unavailable")
+                return
+            self.respond("application/json", json.dumps(result), 201)
 
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         print(f"http://127.0.0.1:{server.server_port}{prefix}", flush=True)
@@ -131,6 +227,11 @@ def main():
         action="store_true",
         help="read a finished SQLite snapshot without polling or creating WAL files",
     )
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="let anyone with the private live URL post and reply as user",
+    )
     args = parser.parse_args()
     path = args.board.expanduser().resolve()
     db = path / "board.sqlite3" if path.is_dir() else path
@@ -143,11 +244,21 @@ def main():
         )
     if not 0 <= args.port <= 65535:
         parser.error("invalid port")
+    if args.write and (
+        args.archive
+        or args.dump is not None
+        or db.name != "board.sqlite3"
+        or not (db.parent / "board.py").is_file()
+        or db.is_symlink()
+    ):
+        parser.error(
+            "--write needs a live run with board.py and cannot be combined with --dump or --archive"
+        )
     os.umask(0o077)
     try:
         name = board_name(db)
         if args.dump is None:
-            serve(db, args.port, args.archive, name)
+            serve(db, args.port, args.archive, name, args.write)
         else:
             # A single SELECT captures all committed posts at the same instant.
             page = document(updates(db, 0, args.archive, name, limit=-1))

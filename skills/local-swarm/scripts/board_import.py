@@ -72,7 +72,11 @@ def records(data):
     items = {}
     now = datetime.now(timezone.utc)
     for row in data["issues"]:
-        if row.get("deleted_at") or row["status"] == "tombstone":
+        if (
+            row.get("ephemeral")
+            or row.get("deleted_at")
+            or row["status"] == "tombstone"
+        ):
             continue
         key = row["id"]
         if not isinstance(key, str) or not key or key.isdecimal() or key in items:
@@ -99,8 +103,11 @@ def records(data):
                 state["status"] = "deferred"
             parts.append("Deferred until " + until)
         for k, title in (
+            ("prerequisites", "Prerequisites"),
             ("design", "Design"),
             ("acceptance_criteria", "Acceptance criteria"),
+            ("due_at", "Due"),
+            ("agent_context", "Original agent context"),
             ("notes", "Notes"),
             ("close_reason", "Resolution"),
             ("external_ref", "External reference"),

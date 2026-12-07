@@ -38,6 +38,32 @@ class CollaborationTests(unittest.TestCase):
         )
         return json.loads(result.stdout)
 
+    def test_export_complete_snapshot_while_writers_continue(self):
+        self.assertEqual(subprocess.check_output([*self.cli, "export"]), b"")
+        self.issue("create", "Bug")
+        self.issue("close", "1", "--reason", "Fixed\nVerified ✓")
+        self.assertEqual(self.call("issue", "export"), self.issue("show", 1)[0])
+        db = sqlite3.connect(self.run_dir / "board.sqlite3")
+        self.addCleanup(db.close)
+        with db:
+            db.executemany(
+                "INSERT INTO posts(author,topic,body,root,reply_to) VALUES('w01','Bug',?,1,1)",
+                [("log\n" + "x" * 4096,)] * 300,
+            )
+        # Reading the first line guarantees export has picked its last ID.
+        with subprocess.Popen([*self.cli, "export"], stdout=subprocess.PIPE) as proc:
+            first = json.loads(proc.stdout.readline())
+            self.assertEqual(first["id"], 1)
+            self.send("Later")
+            self.assertEqual(
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0
+            )
+            rows = [json.loads(line) for line in proc.stdout]
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual([p["id"] for p in rows], list(range(2, 303)))
+        self.assertEqual(rows[0]["body"], "Fixed\nVerified ✓")
+        self.assertEqual(self.call("export", "--after", 302)["id"], 303)
+
     def test_short_forms_and_inert_examples(self):
         def board(*args):
             return self.call("--as", "w02", *args)
@@ -84,6 +110,7 @@ class CollaborationTests(unittest.TestCase):
             ('a-child','Fix PR #1','open','2024-01-02','task',0,NULL),
             ('a-blocker','Blocked task','open','2024-01-02','task',1,NULL),
             ('a-future','Later','open','2024-01-02','task',2,'2999-01-01');
+          INSERT INTO issues VALUES ('a-current','Active','in_progress','2024-01-02','task',0,NULL);
           CREATE TABLE dependencies(issue_id,depends_on_id,type);
           INSERT INTO dependencies VALUES
             ('a-child','a-parent','parent-child'),('a-parent','a-blocker','blocks');
@@ -96,6 +123,7 @@ class CollaborationTests(unittest.TestCase):
         )
         self.issue("close", "a-blocker")
         self.assertEqual(len(self.issue("ready")), 2)
+        self.assertEqual(self.issue("show", "a-current")[0]["status"], "in_progress")
         self.issue("comment", "a-child", "queued")
         self.assertFalse(self.issue("search", "#1")["issues"])
         self.assertEqual(self.issue("search", '"#1"')["issues"][0]["id"], child["id"])
@@ -104,6 +132,26 @@ class CollaborationTests(unittest.TestCase):
             [p["id"] for p in self.call("search", "thread:a-child #1")["posts"]],
             [note["id"]],
         )
+
+    def test_import_preserves_requirements_and_omits_ephemeral_data(self):
+        src = self.run_dir.parent / "beads.db"
+        db = sqlite3.connect(src)
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE issues(id,title,status,created_at,priority,issue_type,
+                              ephemeral,prerequisites,acceptance_criteria);
+          INSERT INTO issues VALUES
+            ('test-a','Private','open','2025-01-01',0,'bug',1,NULL,NULL),
+            ('test-b','Public','open','2025-01-02',0,'bug',0,'Check permission','Pass all tests');
+          CREATE TABLE comments(id,issue_id,author,created_at,text);
+          INSERT INTO comments VALUES (1,'test-a','w02','2025-01-01','Private note');
+        """)
+        self.issue("import", src)
+        posts = self.call("read")["posts"]
+        self.assertEqual(len(posts), 1)
+        self.assertIn("Check permission", posts[0]["body"])
+        self.assertIn("Pass all tests", posts[0]["body"])
+        self.assertNotIn("Private", str(posts))
 
     def test_wal_import_is_atomic_and_silent(self):
         self.send("Existing board")
@@ -139,6 +187,11 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(len(self.call("search", "thread:a-b")["posts"]), 2)
         self.assertEqual(len(self.call("search", "#1")["posts"]), 1)
         self.assertFalse(self.call("search", "has:ping")["posts"])
+        exported = subprocess.check_output([*self.cli, "issue", "export"]).splitlines()
+        self.assertEqual(
+            [json.loads(line) for line in exported],
+            [child, self.issue("show", "a-p")[0]],
+        )
         with self.assertRaises(subprocess.CalledProcessError):
             self.issue("close", "a-b")
         self.issue("close", 4)

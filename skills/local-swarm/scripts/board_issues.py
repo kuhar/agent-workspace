@@ -40,6 +40,10 @@ def arguments(commands):
         help="track shared issues (bug defaults to -t bug)",
     )
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser(
+        "export",
+        help="write one JSON line per issue with its current state and history",
+    )
     load = actions.add_parser(
         "import",
         aliases=["import-beads"],
@@ -218,14 +222,8 @@ def inspect(posts, a):
             "blocked_by": blocked(issues[i], issues),
         }
 
-    if hasattr(a, "id"):
-        issue = require(issues, a.id)
-        thread = [p for p in posts if p["root"] == a.id]
-        if a.action == "dep":
-            return [summary(i) for i in issue["needs"]]
-        if a.action == "comments":
-            return [p for p in thread if "issue" not in p]
-        original = roots[a.id].get("imported", {})
+    def detail(i, thread, children):
+        original = roots[i].get("imported", {})
         notes = [original["notes"]] if original.get("notes") else []
         for p in thread:
             action = p.get("issue", {}).get("note")
@@ -233,16 +231,34 @@ def inspect(posts, a):
                 notes.clear()
             if action:
                 notes.append(p["body"])
+        return {
+            **summary(i),
+            "description": thread[0]["body"][: original.get("description_length")],
+            "posts": thread,
+            "children": children,
+            "notes": "\n".join(notes),
+        }
+
+    if a.action == "export":
+        threads = {i: [] for i in roots}
+        children = {i: [] for i in roots}
+        for p in posts:
+            if p["root"] in threads:
+                threads[p["root"]].append(p)
+        for i, state in issues.items():
+            if "parent" in state:
+                children[state["parent"]].append(i)
+        return (detail(i, threads[i], children[i]) for i in roots)
+
+    if hasattr(a, "id"):
+        issue = require(issues, a.id)
+        thread = [p for p in posts if p["root"] == a.id]
+        if a.action == "dep":
+            return [summary(i) for i in issue["needs"]]
+        if a.action == "comments":
+            return [p for p in thread if "issue" not in p]
         children = [i for i, s in issues.items() if s.get("parent") == a.id]
-        return [
-            {
-                **summary(a.id),
-                "description": thread[0]["body"][: original.get("description_length")],
-                "posts": thread,
-                "children": children,
-                "notes": "\n".join(notes),
-            }
-        ]
+        return [detail(a.id, thread, children)]
 
     if a.limit < 0 or a.offset < 0:
         raise ValueError("negative limit or offset")

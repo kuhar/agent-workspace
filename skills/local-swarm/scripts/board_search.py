@@ -44,7 +44,10 @@ def fields(p, issue, issues):
     if issue:
         status = [issue["status"]]
         if issue["status"] in ("open", "in_progress"):
-            status.append("blocked" if blocked(issue, issues) else "ready")
+            if blocked(issue, issues):
+                status.append("blocked")
+            elif not issue.get("source_id") or issue["status"] == "open":
+                status.append("ready")
         if "source_id" in issue:
             key = issue["source_id"].lower()
             if p["id"] == p["root"]:

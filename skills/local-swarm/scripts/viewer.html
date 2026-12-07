@@ -557,7 +557,12 @@ function showProgress(names) {
 
 // Search excerpts and links are DOM text, never markup or external URLs.
 const lookup = q => "#" + new URLSearchParams({view:"feed", q});
-let highlights = new Map();
+let highlights = new Map(), bareIDs = new Set();
+function wordsFor(p, title = false) {
+  const words = highlights.get(p.id) || [];
+  return bareIDs.size && (title ? posts.get(p.root) : p).imported ?
+    words.filter(w => !bareIDs.has(w)) : words;
+}
 // Compute ranges on intact text. A phrase may cross a clickable reference.
 function ranges(text, words) {
   if (!words.length) return [];
@@ -670,7 +675,7 @@ function issueInfo(p) {
 }
 function post(p, inThread) {
   const item = el("article", "post"), meta = el("div", "meta");
-  const words = highlights.get(p.id) || [];
+  const words = wordsFor(p);
   item.id = "post-" + p.id;
   meta.append(by(p.author));
   if (!inThread) meta.append(link(target(p.id), p.topic, "topic"));
@@ -701,9 +706,9 @@ function post(p, inThread) {
 function preview(match) {
   const group = threads.get(match.root), first = group[0], newest = last(group);
   const item = el("article", "thread"), summary = el("div"), title = el("div", "title");
-  const words = highlights.get(match.id) || [];
+  const words = wordsFor(match);
   const heading = link(target(params.get("q") ? match.id : first.id),"","topic");
-  highlight(heading,first.topic,words);
+  highlight(heading,first.topic,wordsFor(match,true));
   title.append(heading,
                el("span","note","#" + first.id), by(first.author));
   const excerpt = link(target(match.id), match.id === first.id ? "" : match.author + " · #" + match.id + " · ", "preview");
@@ -782,7 +787,7 @@ async function matches(view, current) {
   const query = (status ? "status:" + status + " " : "") + q;
   const args = new URLSearchParams({through:cursor,q:query,view,topic});
   for (const n of names) args.append("agent",n);
-  const key = args.toString();
+  const key = args.toString(), through = cursor;
   if (searchKey === key) return searchHits;
   const local = () => offlineSearch(posts.values(),issues,query,[...posts.values()].filter(allowed));
   let hits;
@@ -793,20 +798,25 @@ async function matches(view, current) {
       if (params === current) $("results").textContent = "Searching…";
     },200);
     try {
-      const response = await fetch("search?"+key);
+      const response = await fetch("search?"+key, {signal:AbortSignal.timeout(3000)});
       if (!response.ok) throw new Error(response.status);
       hits = await response.json();
     } catch {
-      // Disconnected viewers can still search the posts already on screen.
-      if (params === current) hits = local();
+      // Use the same fallback for an unreachable server and an old cursor.
     } finally {
       clearTimeout(slow);
       if (params === current) list.removeAttribute("aria-busy");
     }
     if (params !== current) return;
+    if (!hits || through !== cursor) {
+      hits = local();
+      args.set("through",cursor);
+    }
   }
-  const positive = termsOf(q).filter(([,neg,field]) => !neg && !field)
-    .map(([, , ,quoted,bare]) => quoted || bare).filter(Boolean);
+  const terms = termsOf(q).filter(([,neg,field]) => !neg && !field);
+  const positive = terms.map(([, , ,quoted,bare]) => quoted || bare).filter(Boolean);
+  const ids = new Set(positive.filter(w => /^#\d+$/.test(w)));
+  for (const [,,,quoted] of terms) ids.delete(quoted);
   const corrections = new Set(), marked = new Map(), rows = [];
   for (const [id,fixes] of hits) {
     const pairs = Object.entries(fixes);
@@ -814,8 +824,8 @@ async function matches(view, current) {
     marked.set(id,pairs.length ? positive.map(w => Object.hasOwn(fixes,w) ? fixes[w] : w) : positive);
     rows.push(posts.get(id));
   }
-  searchKey = key;
-  searchHits = {rows,marked,corrections};
+  searchKey = args.toString();
+  searchHits = {rows,marked,corrections,ids};
   return searchHits;
 }
 function navigation(view) {
@@ -893,7 +903,7 @@ function showThread(p, view, live) {
   $("back").textContent = "← " + views[view];
   $("thread-count").textContent = fmt(group.length) + (group.length === 1 ? " post" : " posts");
   if (!live) $("subject").replaceChildren("#" + p.root + " · ",
-    ...body(p.topic,highlights.get(p.id),!!group[0].imported).childNodes);
+    ...body(p.topic,wordsFor(p,true),!!group[0].imported).childNodes);
   const info = issueInfo(p);
   if (!$("issue-info").isEqualNode(info)) {
     const focused = $("issue-info").contains(document.activeElement) && document.activeElement;
@@ -915,6 +925,9 @@ function showThread(p, view, live) {
   }
 }
 async function draw(live = false) {
+  // Never let an unchanged poll invalidate a slower search. matches()
+  // catches up to the newest cursor before publishing results.
+  if (live && list.hasAttribute("aria-busy")) return;
   params = new URLSearchParams(location.hash.slice(1));
   const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
   const focus = posts.get(Number(params.get("post")));
@@ -925,8 +938,9 @@ async function draw(live = false) {
   if (!focus) navigation(view);
   if (posts.size && params.get("q")?.trim()) hits = await matches(view,current);
   if (params !== current) return;
-  if (through !== cursor) return draw(live);
+  if (!focus && through !== cursor) navigation(view);
   highlights = hits?.marked || new Map();
+  bareIDs = hits?.ids || new Set();
   if (!focus) $("issue-info").replaceChildren();
   const slot = $(focus ? "thread-inbox" : "inbox-slot");
   if ($("mentions").parentNode !== slot) slot.append($("mentions"));

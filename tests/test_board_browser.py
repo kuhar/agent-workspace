@@ -223,8 +223,20 @@ class BrowserTests(unittest.TestCase):
             b.expect("$('#post-15.selected .mention')?.textContent==='@w02'")
             b.open(live + "#post=11&q=cache+scorebaord")
             b.expect(marks)
+            b.js("""
+                const fetchNow = window.fetch;
+                window.fetch = async (path,...args) => {
+                  const res = await fetchNow(path,...args);
+                  if (path.startsWith('search?')) {
+                    await new Promise(resolve => setTimeout(resolve,2600));
+                  }
+                  return res;
+                };
+                document.addEventListener('normal-fetch',()=>window.fetch=fetchNow,{once:true});
+            """)
             add("reply", "11", "**cache** scoreboard")
             b.expect("$('#post-16 strong mark')?.textContent==='cache'")
+            b.js("document.dispatchEvent(new Event('normal-fetch'))")
             b.open(live + "#view=feed")
             b.expect("$('#post-16 .reply')")
             # Delay just the first search. Polling continues while the reader
@@ -258,6 +270,8 @@ class BrowserTests(unittest.TestCase):
                     ('team-a','Fix PR #1','open','2025-01-01',0,'bug'),
                     ('team-b','Parent','open','2025-01-01',1,'task'),
                     ('team-c','Later','deferred','2025-01-01',2,'task');
+                  ALTER TABLE issues ADD COLUMN description;
+                  UPDATE issues SET description='External PR #20' WHERE id='team-b';
                   CREATE TABLE dependencies(issue_id,depends_on_id,type);
                   INSERT INTO dependencies VALUES
                     ('team-a','team-b','parent-child'),('team-b','team-c','blocks');
@@ -282,3 +296,7 @@ class BrowserTests(unittest.TestCase):
                 b.expect(
                     "!$('#subject .ref') && $('#post-21 .body a.ref')?.textContent==='team-b'"
                 )
+                b.open(url + "#post=19&q=%2320")
+                b.expect("$('#post-19 .body') && !$('#post-19 mark')")
+                b.open(url + "#post=19&q=%22%2320%22")
+                b.expect("$('#post-19 .body mark')?.textContent==='#20'")

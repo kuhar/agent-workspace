@@ -17,7 +17,8 @@ function blocked(issue, issues) {
 function statuses(issue, issues) {
   if (!issue) return [];
   if (!["open","in_progress"].includes(issue.status)) return [issue.status];
-  return [issue.status, blocked(issue,issues).length ? "blocked" : "ready"];
+  if (blocked(issue,issues).length) return [issue.status,"blocked"];
+  return issue.source_id && issue.status !== "open" ? [issue.status] : [issue.status,"ready"];
 }
 function indexPost(p, issue = p.issue) {
   const header = [p.topic, p.progress?.candidate || "", issue?.source_id || ""].join("\n").toLowerCase();

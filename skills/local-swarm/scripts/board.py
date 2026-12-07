@@ -393,6 +393,10 @@ def main():
     lookup.add_argument("--offset", type=int, default=0)
     lookup.add_argument("--limit", type=int, default=100, help="0 means all")
     board_issues.arguments(commands)
+    export = commands.add_parser(
+        "export", help="write one JSON line per post to stdout, in ID order"
+    )
+    export.add_argument("--after", type=int, default=0)
     feed = commands.add_parser(
         "feed", aliases=["read"], help="read new posts after a cursor"
     )
@@ -424,6 +428,8 @@ def main():
         a.text = " ".join(a.text)
     if a.cmd in ("feed", "inbox") and (a.after < 0 or a.limit < 1):
         parser.error("invalid cursor or limit")
+    if a.cmd == "export" and a.after < 0:
+        parser.error("invalid cursor")
     if a.cmd == "search" and (a.offset < 0 or a.limit < 0):
         parser.error("invalid offset or limit")
     if a.cmd == "inbox" and a.wait < 0:
@@ -460,7 +466,20 @@ def main():
         if a.cmd == "where":
             return {"run": str(run)}
         with connect(run) as db:
+            if a.cmd == "export" or (a.cmd == "issue" and a.action == "export"):
+                rows = history(db, getattr(a, "after", 0))
+                if a.cmd == "issue":
+                    rows = board_issues.inspect(list(rows), a)
+                for row in rows:
+                    dump(row)
+                sys.stdout.flush()
+                return None
             return handle(db, a, body, run)
+    except BrokenPipeError:
+        # The consumer (e.g. head) stopped early. Avoid another flush on exit.
+        with open(os.devnull, "w") as null:
+            os.dup2(null.fileno(), sys.stdout.fileno())
+        return None
     except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
         parser.error(str(exc))
 
@@ -491,6 +510,19 @@ def lookup(db, i):
     if row is None:
         raise ValueError("unknown post")
     return row
+
+
+def history(db, after):
+    # Posts are immutable. Freeze the last ID, then release each read before
+    # yielding so a slow consumer doesn't prevent WAL checkpoints.
+    through = db.execute("SELECT max(id) FROM posts").fetchone()[0] or 0
+    while after < through:
+        rows = db.execute(
+            "SELECT * FROM posts WHERE id>? AND id<=? ORDER BY id LIMIT 256",
+            (after, through),
+        ).fetchall()
+        yield from map(read_post, rows)
+        after = rows[-1]["id"]
 
 
 def post(db, run, author, body, topic=None, reply_to=None, progress=None, change=None):
@@ -580,5 +612,11 @@ def handle(db, a, body, run):
     return board_issues.inspect(posts, a)
 
 
+def dump(record):
+    print(json.dumps(record, separators=(",", ":"), ensure_ascii=False))
+
+
 if __name__ == "__main__":
-    print(json.dumps(main(), separators=(",", ":"), ensure_ascii=False))
+    data = main()
+    if data is not None:
+        dump(data)

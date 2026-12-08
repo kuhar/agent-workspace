@@ -266,14 +266,23 @@ class CollaborationTests(unittest.TestCase):
         self.addCleanup(proc.terminate)
         return proc
 
-    def waiting(self, name, after=0):
-        task = self.start(
-            [*self.cli, "inbox", "--as", name, "--wait", "30", "--after", str(after)]
-        )
+    def waiting(self, name, after=0, command=("inbox", "--wait", "30")):
+        task = self.start([*self.cli, *command, "--as", name, "--after", str(after)])
         end = time.monotonic() + 5
         while name not in self.call("here")["here"]:
+            self.assertIsNone(task.poll(), "listener exited before the ping")
             self.assertLess(time.monotonic(), end)
         return task
+
+    def test_receive_aliases_wake_on_ping(self):
+        after = 0
+        for cmd in (("receive",), ("recv", "--timeout-ms", "950")):
+            task = self.waiting("w01", after, cmd)
+            sent = self.call("--as", "w02", "send", "--target", "w01", "Ready")
+            self.assertEqual(sent["notified"], ["w01"])
+            result = json.loads(task.communicate(timeout=4)[0])
+            self.assertEqual([p["id"] for p in result["posts"]], [sent["id"]])
+            after = result["next_cursor"]
 
     def test_delivery(self):
         one = self.waiting("w01")

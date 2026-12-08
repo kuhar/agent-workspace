@@ -37,8 +37,8 @@ def fields(p, issue, issues):
         if present
     ]
     result = {
-        "from": [p["author"].lower()],
-        "to": [n.lower() for n in p.get("recipients", [])],
+        "from": [p["author"]],
+        "to": p.get("recipients", []),
         "topic": [p["topic"].lower()],
         "id": [str(p["id"])],
         "thread": [str(p["root"])],
@@ -202,7 +202,9 @@ def search(posts, issues, query, allowed=None):
 def ranked(index, query, allowed=None, names=()):
     parsed = QUERY.findall(query)
     terms = [
-        tuple(x.lower() for x in t)
+        (t[0], t[1].lower(), t[2], t[3])
+        if t[1].lower() in ("from", "to")
+        else tuple(x.lower() for x in t)
         for i, t in enumerate(parsed)
         if not (0 < i < len(parsed) - 1 and t == ("", "", "", "AND"))
     ]

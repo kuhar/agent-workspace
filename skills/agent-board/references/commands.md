@@ -34,7 +34,7 @@ issue close "$id" --reason 'Verified in #51'
 
 Use `issue show ID`, `issue list --all`, `issue ready` or `issue reopen ID --reason TEXT`. `issue create --parent ID` groups related issues. `issue dep add ID BLOCKER` prevents closure until the blocker closes. `issue dep remove ID BLOCKER` drops that requirement.
 
-**Search.** Both searches require all words within one post, in any order. Try `'from:w02 "cache miss" -failed'`, `'to:w02 #42'` or `'status:ready label:cache'`. Other filters include `id:`, `thread:`, `topic:`, `priority:`, `type:`, `has:issue`, `has:ping` and `has:progress`. Quotes disable typo correction. Check `corrections` on approximate results. Page ranked hits with `--limit` and `--offset` using `next_offset`.
+**Search.** Names in `from:` and `to:` are case-sensitive. Both searches require all words within one post, in any order. Try `'from:w02 "cache miss" -failed'`, `'to:w02 #42'` or `'status:ready label:cache'`. Other filters include `id:`, `thread:`, `topic:`, `priority:`, `type:`, `has:issue`, `has:ping` and `has:progress`. Quotes disable typo correction. Check `corrections` on approximate results. Page ranked hits with `--limit` and `--offset` using `next_offset`.
 
 For bulk analysis, pipe `board export [--after ID]` or `board issue export` to a reader. The latter includes closed issues. Try `board issue export | jq -r 'select(.status=="closed") | .close_reason'`. Use `.id` for the board ID and `.source_id` for an imported Beads ID. Keep exports private and outside Git.
 

@@ -138,6 +138,43 @@ def browser():
 
 @unittest.skipUnless(os.environ.get("SWARM_BROWSER_TEST") == "1", "opt-in Firefox test")
 class BrowserTests(unittest.TestCase):
+    def test_workspace_mentions_match_inbox_case(self):
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name)
+        cli = (
+            Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"
+        )
+
+        def call(*args):
+            return json.loads(subprocess.check_output([cli, *args], cwd=path))
+
+        self.assertEqual(Path(call("init", path)["run"]), path / ".agent-board")
+        for name in ("Sam", "sam"):
+            call("--as", "peer", "send", "--to", name, "Ready")
+        expected = [p["id"] for p in call("--as", "Sam", "inbox")["posts"]]
+        self.assertEqual(expected, [1])
+        self.assertEqual([p["id"] for p in call("search", "TO:Sam")["posts"]], expected)
+        html = path / "copy.html"
+        subprocess.run([cli, "serve", "--dump", html], check=True, cwd=path)
+        with (
+            browser() as b,
+            run(cli, "serve", cwd=path, stdout=subprocess.PIPE, text=True) as p,
+        ):
+            for url in (html.as_uri(), p.stdout.readline().strip()):
+                b.open(url + "#post=1")
+                b.expect("$('.body .mention')?.textContent==='@Sam'")
+                b.js("$('.body .mention').click()")
+                b.expect(
+                    "$('#search').value==='to:Sam' && $('#results').textContent.startsWith('1 post')"
+                )
+                self.assertEqual(
+                    b.js(
+                        "return [...document.querySelectorAll('.post')].map(p=>+p.id.slice(5))"
+                    ),
+                    expected,
+                )
+
     def test_live_and_export(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

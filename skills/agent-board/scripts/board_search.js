@@ -2,7 +2,12 @@
 const termsOf = query => [...query.matchAll(
   /(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))/gi
 )].filter((term,i,all) => !(i && i < all.length-1 && term[0] === "AND"))
-  .map(term => term.map(s => s?.toLowerCase()));
+  .map(term => {
+    const field = term[2]?.toLowerCase();
+    return field === "from" || field === "to"
+      ? [term[0], term[1], field, term[3], term[4]]
+      : term.map(s => s?.toLowerCase());
+  });
 const refsOf = text => [...text.matchAll(/(?<![\w/])#([1-9]\d*)\b/g)].map(m => m[1]);
 const wordsOf = text => text.match(/[a-z0-9]+/g) || [];
 // Parents may arrive after their children, even across update pages.
@@ -65,7 +70,7 @@ function offlineSearch(posts, issues, query, allowed) {
     const issue = issues.get(p.root), text = textOf(p);
     const source = issue?.source_id?.toLowerCase(), isRoot = p.root===p.id;
     const attrs = {
-      from:[p.author.toLowerCase()], to:p.recipients?.map(s => s.toLowerCase()),
+      from:[p.author], to:p.recipients,
       topic:[p.topic.toLowerCase()], id:[String(p.id),isRoot && source], thread:[String(p.root), source],
       has:[p.progress && "progress", p.recipients?.length && "ping", issue && "issue"],
       status:statuses(issue, issues), type:issue && [issue.issue_type],

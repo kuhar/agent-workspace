@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/local-swarm/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/agent-board/scripts"
 
 
 class CollaborationTests(unittest.TestCase):

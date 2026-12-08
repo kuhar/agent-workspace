@@ -143,7 +143,7 @@ class BrowserTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "run"
         shutil.copytree(
-            Path(__file__).resolve().parents[1] / "skills/local-swarm/scripts", path
+            Path(__file__).resolve().parents[1] / "skills/agent-board/scripts", path
         )
         (path / "window.json").write_text('{"agents":2}')
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Board"
+  short_description: "Track local tasks and discuss results privately"
+  default_prompt: "Use $agent-board to track this task in the workspace and record the verification result."

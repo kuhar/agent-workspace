@@ -32,19 +32,25 @@ def prepare(args):
     root = args.root.expanduser().resolve(strict=True)
     if args.lock and not args.lock.is_file():
         raise SystemExit("--lock must name an existing shared lock file")
-    run = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
-    for name in (
+    board_dir = HERE.parent.parent / "agent-board" / "scripts"
+    files = (
         "board.py",
         "board_issues.py",
         "board_import.py",
         "board_search.py",
         "board_search.js",
-        "swarm.py",
         "test_board.py",
         "serve_board.py",
         "viewer.html",
-    ):
-        shutil.copyfile(HERE / name, run / name)
+    )
+    if not all((board_dir / name).is_file() for name in files):
+        raise SystemExit(
+            "install the agent-board skill beside local-swarm before preparing a run"
+        )
+    run = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
+    shutil.copyfile(HERE / "swarm.py", run / "swarm.py")
+    for name in files:
+        shutil.copyfile(board_dir / name, run / name)
     (run / "board.py").chmod(0o700)
     (run / "bin").mkdir()
     (run / "bin" / "board").symlink_to("../board.py")

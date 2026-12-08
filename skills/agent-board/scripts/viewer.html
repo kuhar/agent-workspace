@@ -1065,7 +1065,10 @@ function openSent() {
 
 function ingest(data) {
   $("name").firstChild.textContent = data.name;
-  document.title = data.name + " · local-swarm";
+  const brand = data.workspace ? "agent-board" : "local-swarm";
+  document.title = data.name + " · " + brand;
+  $("home").querySelector("strong").textContent = brand;
+  $("home").setAttribute("aria-label",brand+" home");
   writable = !snapshot && !!data.write;
   $("new").hidden = !writable;
   $("access").textContent = writable ? "Posting as user" : "Read-only";

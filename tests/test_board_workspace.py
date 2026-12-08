@@ -1,0 +1,139 @@
+"""Durable boards and private swarm boards must never be mixed."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+SKILLS = Path(__file__).resolve().parents[1] / "skills"
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.board = self.root / "board"
+        self.board.symlink_to(SKILLS / "agent-board/scripts/board.py")
+        self.workspace = self.root / "Agent Workspace"
+        self.repo = self.workspace / "repo"
+        self.repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        self.db = self.workspace / ".agent-board"
+
+    def call(self, *args, cwd=None):
+        out = subprocess.check_output(
+            [self.board, *args], cwd=cwd or self.repo, stderr=subprocess.PIPE, timeout=5
+        )
+        return json.loads(out)
+
+    def test_checkout_and_private_run(self):
+        # Even a checkout with its own apparent board must not take precedence.
+        decoy = self.repo / ".agent-board"
+        decoy.mkdir(mode=0o700)
+        (decoy / "board.json").write_text("{}")
+        work = self.repo / "nested"
+        work.mkdir()
+        (work / ".git").write_text("gitdir: ../.git\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("init", self.repo)
+        result = self.call("init", cwd=work)
+        self.assertEqual(Path(result["run"]), self.db)
+        self.assertEqual(self.call("init"), result)
+        self.assertEqual(self.db.stat().st_mode & 0o777, 0o700)
+        self.call(
+            "--as", "worker", "issue", "create", "Durable", "--status", "in_progress"
+        )
+        self.assertEqual(
+            self.call("issue", "show", "1", cwd=work)[0]["title"], "Durable"
+        )
+        self.assertFalse((decoy / "board.sqlite3").exists())
+        run = Path(
+            subprocess.check_output(
+                [
+                    SKILLS / "local-swarm/scripts/swarm.py",
+                    "prepare",
+                    "--root",
+                    self.workspace,
+                    "--seconds",
+                    "10",
+                    "--agents",
+                    "1",
+                ],
+                text=True,
+            ).strip()
+        )
+        worker = run / "w01"
+        worker.mkdir()
+        self.assertEqual(Path(self.call("where", cwd=worker)["run"]), run)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("init", cwd=worker)
+        self.call("--as", "w01", "issue", "create", "Private", cwd=worker)
+        self.assertEqual([p["topic"] for p in self.call("feed")["posts"]], ["Durable"])
+
+    def test_refuses_untrusted_or_incomplete_board(self):
+        self.db.symlink_to(self.root)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("init")
+        self.db.unlink()
+        self.db.mkdir(mode=0o700)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("where")
+        self.db.rmdir()
+        self.call("init")
+        self.db.chmod(0o755)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("read")
+
+    def test_workspace_broadcast_and_web(self):
+        self.call("init")
+        src = self.root / "beads.db"
+        with closing(sqlite3.connect(src)) as db:
+            db.executescript("""
+                CREATE TABLE issues(id,title,status,priority,issue_type,created_at,created_by);
+                INSERT INTO issues VALUES ('old-x','Old','open',2,'bug','2026-01-01','a previous author');
+            """)
+        self.call("issue", "import", src)
+        self.call("--as", "peer", "post", "--title", "Hello", "Local")
+        self.assertEqual(
+            self.call("--as", "worker", "post", "@everyone Hello")["recipients"],
+            ["peer"],
+        )
+        with subprocess.Popen(
+            [self.board, "serve", "--write"],
+            cwd=self.repo,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            try:
+                url = proc.stdout.readline().strip()
+                request = Request(
+                    url + "post",
+                    data=b'{"reply_to":3,"body":"@peer Done"}',
+                    headers={
+                        "Origin": "http://" + urlsplit(url).netloc,
+                        "Content-Type": "application/json",
+                    },
+                )
+                with urlopen(request, timeout=5) as result:
+                    self.assertEqual(json.load(result)["recipients"], ["peer"])
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+        export = self.root / "snapshot.html"
+        subprocess.run(
+            [self.board, "serve", "--dump", export], cwd=self.repo, check=True
+        )
+        data = json.loads(
+            export.read_text().split('id="snapshot">')[1].split("</script>")[0]
+        )
+        self.assertEqual(data["name"], "agent-workspace")
+        self.assertTrue(data["workspace"])
+        self.assertEqual(data["posts"][-1]["author"], "user")
+        self.assertEqual(os.stat(export).st_mode & 0o077, 0)

@@ -23,6 +23,26 @@ import board_store as store
 HERE = Path(__file__).resolve().parent
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
 ADDRESS = re.compile(rf"^(@{NAME}(?:[ ,\t]+@{NAME})*)(?=[\s,:]|$)")
+# The viewer uses this same expression. Consume literal text before looking
+# for standalone addresses, so pasted examples cannot accidentally broadcast.
+MENTIONS = re.compile(
+    r"^(?: {4}| {0,3}[>\t])[^\n]*"
+    r"|^[ \t]*(`{3,}|~{3,})[^`~\n]*\n[\s\S]*?(?:^[ \t]*\1[`~]*[ \t]*\r?$|(?![\s\S]))"
+    # Inline code can wrap within a paragraph. Never consume the start of a
+    # quote or fence. A stray backtick protects just the rest of its line.
+    r"|(`+)(?!`)(?:(?:[^\n]|\n(?![ \t]*(?:\r?$|>|`{3}|~{3})))*?(?<!`)\2(?!`)|[^\n]*)"
+    r"""|(?<!\w)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.|(?<=\w)'(?=\w))*')"""
+    r"|“[^”\n]*”|‘(?:[^’\n]|(?<=\w)’(?=\w))*’"
+    rf"|(?<![^\s,;:(!?*\[{{—–…])@{NAME}(?=$|[\s,:;!?)\]}}*—–…]|['’]s(?!\w)|\.(?!\w|-))",
+    re.MULTILINE,
+)
+
+
+def mentions(body):
+    if "@" in body:
+        for m in MENTIONS.finditer(body):
+            if m[0].startswith("@"):
+                yield m[0][1:]
 
 
 def window(run=HERE):
@@ -99,12 +119,9 @@ def participants(db, run):
 
 
 def recipients(db, run, author, body):
-    # Only an address list at the start sends pings. Quoted examples,
-    # inherited topics, email addresses and mentions in prose don't notify.
-    header = ADDRESS.match(body)
-    if not header:
+    addresses = set(mentions(body))
+    if not addresses:
         return None
-    addresses = set(re.findall(rf"@({NAME})", header[0]))
     if "all" in addresses:
         addresses.remove("all")
         addresses.add("everyone")
@@ -284,7 +301,7 @@ def arguments():
         epilog="""Examples (body argument or stdin)
   post --title Plans 'Try tiles'
   read --after 7 --limit 10
-  reply 7 '@w01 see #12'
+  reply 7 'See #12, @w01'
   agents
   send --to w02 'See #12'   (visible to the whole board)
   post --to here 'Waiting agents only'   (--to everyone pings the roster)
@@ -530,7 +547,9 @@ def main():
         if a.to:
             if not body.strip() or any(not re.fullmatch(NAME, n) for n in a.to):
                 parser.error("supply a valid --to NAME and message")
-            body = " ".join("@" + n for n in a.to) + ": " + body
+            # Keep quote and code-block openers at the beginning of a line.
+            sep = ":\n" if "\n" in body or body.startswith((" ", "\t", ">")) else ": "
+            body = " ".join("@" + n for n in a.to) + sep + body
         if a.topic is None and a.reply_to is None:
             header = ADDRESS.match(body)
             if header:
@@ -538,8 +557,10 @@ def main():
                 a.topic = text.splitlines()[0][:80] if text else header[0]
             elif body.startswith("candidate="):
                 a.topic = "progress"
+            elif any(mentions(body)):
+                a.topic = body.strip().splitlines()[0][:80]
             else:
-                parser.error("supply --title or start with @NAME")
+                parser.error("supply --title or mention @NAME")
     try:
         if a.cmd == "where":
             return store.location(run)
@@ -621,7 +642,9 @@ def post(db, run, author, body, topic=None, reply_to=None, progress=None, change
         root, topic = lookup(db, reply_to) if reply_to is not None else (None, topic)
         if not all(s.strip() for s in (author, topic, body)):
             raise ValueError("author, topic and body must be nonempty")
-        names = recipients(db, run, author, body)
+        # A generated report label is metadata, even if it contains an address.
+        report_only = progress and body == "candidate=" + progress["candidate"]
+        names = None if report_only else recipients(db, run, author, body)
         i = db.execute(
             "INSERT INTO posts(author,topic,body,root,reply_to) VALUES(?,?,?,?,?)",
             (author, topic, body, root, reply_to),
@@ -664,7 +687,7 @@ def handle(db, a, body, run):
             db,
             run,
             a.author,
-            "candidate=" + a.candidate,
+            "candidate=" + data["candidate"],
             topic="progress",
             progress=data,
         )

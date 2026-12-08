@@ -75,6 +75,21 @@ class CollaborationTests(unittest.TestCase):
         all_others = ["coordinator", "w01", "w03"]
         self.assertEqual(board("post", "@all Testing")["recipients"], all_others)
         self.assertEqual(board("notify", "--all", "Testing")["recipients"], all_others)
+        self.assertEqual(board("post", "Thanks @w01!")["recipients"], ["w01"])
+        self.assertNotIn("recipients", board("report", "Trial @everyone", "score=3"))
+        self.assertEqual(board("post", "Review @w01's patch")["recipients"], ["w01"])
+        for sample in ("\n> Try `echo @everyone now` instead.", ""):
+            message = "Undefined reference to `foo'." + sample + "\nAsk @w01."
+            self.assertEqual(board("reply", 1, message)["recipients"], ["w01"])
+        self.assertEqual(
+            board("reply", 1, "Use `echo one &&\n echo @everyone now` then ask—@w01.")[
+                "recipients"
+            ],
+            ["w01"],
+        )
+        self.assertEqual(
+            board("send", "--to", "w01", "```\n@everyone\n```")["recipients"], ["w01"]
+        )
         self.assertEqual(
             board("wait", "--to", "w01", "--timeout", 0)["posts"][0]["id"], 2
         )
@@ -290,8 +305,14 @@ class CollaborationTests(unittest.TestCase):
             self.call("inbox", "--as", "w01", "--wait", "1")
         with self.assertRaises(subprocess.CalledProcessError):
             self.send("@w10 typo")
-        self.assertEqual(self.send("quoted @everyone and someone@here"), {"id": 1})
-        sent = self.send("@here, @w03 @w01 @w02: Review #1", "--reply-to", 1)
+        silent = (
+            'quoted "try @everyone" and “try @all now” and someone@here and `@w03`\n'
+            "'Don't ask @everyone now'\n‘Don’t run @all now’\n    echo @everyone\n"
+            " > @w01\n```sh\necho @all\n```\n~~~\n@w03\n~~~\n"
+            r"\@everyone /@w03 @scope/lib @here.example"
+        )
+        self.assertEqual(self.send(silent), {"id": 1})
+        sent = self.send("Review #1, @here… and (@w03). @w02", "--reply-to", 1)
         self.assertEqual(
             sent, {"id": 2, "recipients": ["w01", "w03"], "notified": ["w01"]}
         )
@@ -358,7 +379,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(state["labels"], ["1", "2", "3"])
         self.assertCountEqual(state["notes"].splitlines(), ["original", "1", "2", "3"])
         self.assertEqual(self.issue("show", one)[0]["children"], [two])
-        comment = self.issue("comments", "add", two, "@w02 cache scoreboard #1")
+        comment = self.issue("comments", "add", two, "Check cache scoreboard #1, @w02.")
         self.issue("close", two, "-r", "See #" + str(comment["id"]))
         self.assertEqual(self.issue("ready")[0]["id"], one)
         self.assertEqual(self.issue("list", "--all")["total"], 2)
@@ -508,3 +529,10 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(hits(q="#1", through=3, view="issues"), [[3, {}]])
         self.assertEqual(hits(q="#1", through=3, agent="w01"), [])
         self.assertEqual(self.call("thread", 3)["posts"][-1]["author"], "user")
+        listener = self.waiting("w02")
+        sent = web({"reply_to": 3, "body": "@coordinator Thanks and @everyone else!"})
+        self.assertEqual(sent["recipients"], ["coordinator", "w01", "w02", "w03"])
+        self.assertEqual(sent["notified"], ["w02"])
+        self.assertEqual(
+            json.loads(listener.communicate(timeout=4)[0])["posts"][0]["id"], sent["id"]
+        )

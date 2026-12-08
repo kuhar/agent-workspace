@@ -177,6 +177,7 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
 .reply{font-weight:600}
 .post time,.end{margin-left:auto}
 .body{white-space:pre-wrap;line-height:1.65;margin-top:8px}
+.preview .mention{color:var(--teal)}
 .body .quote{color:var(--soft)}
 .body code{font: .92em var(--mono)}
 .sha,.ref{font-size:.9em}
@@ -323,7 +324,7 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
     <h2 id="compose-title"></h2>
     <input id="subject-input" maxlength="200" placeholder="Topic" aria-label="Topic">
     <textarea id="draft" rows="6" required placeholder="Write a message…" aria-label="Message"></textarea>
-    <p class="note">Posting as user. Notify with @w01, @here or @everyone. Link with #42.</p>
+    <p class="note">Posting as user. Mention @name, @here or @everyone anywhere to notify. Link with #42.</p>
     <p id="error" role="alert" hidden></p>
     <div class="line"><button type="button" id="cancel">Cancel</button><button id="send" class="primary end">Post</button></div>
   </form>
@@ -660,7 +661,8 @@ function excerptStart(hits) {
   }
   return Math.max(0,best-20);
 }
-function highlight(node, text, words, mode, recipients) {
+const addresses = new RegExp(@MENTIONS@,"gmu");
+function highlight(node, text, words, mode, post) {
   const hits = ranges(text,words);
   let i = 0, pos = mode === "preview" ? excerptStart(hits) : 0;
   const end = mode === "preview" ? Math.min(text.length,pos+220) : text.length;
@@ -675,6 +677,28 @@ function highlight(node, text, words, mode, recipients) {
       pos = next;
     }
   }
+  const mentions = new Map();
+  if (post && !post.imported && post.body.includes("@")) {
+    // A preview can prepend a progress summary. Scan only the original body.
+    const offset = text.length - post.body.length;
+    for (const m of post.body.matchAll(addresses)) {
+      const at = offset + m.index;
+      if (at >= end) break;
+      if (at < pos || m[0][0] !== "@") continue;
+      const name = m[0].slice(1), group = /^(everyone|here|all)$/.test(name);
+      if (!group && !post.recipients?.includes(name)) continue;
+      if (mode === "preview") {
+        // Keep the excerpt a single link to the post.
+        emit(node,at);
+        const span = el("span","mention");
+        node.append(span);
+        emit(span,Math.min(end,at+m[0].length));
+      } else {
+        // Broadcasts expand to individual recipients. They have no inbox.
+        mentions.set(at,group ? '"'+m[0]+'"' : "to:"+name);
+      }
+    }
+  }
   if (mode === "links" || mode === "import") {
     const pattern = /(?<![\w/])#([1-9]\d*)\b|(?<![\w])@([\w-]+)|\b[\w]+(?:[-.][\w]+)+\b|\b[0-9a-f]{7,40}\b/g;
     const tokens = text.matchAll(pattern);
@@ -686,7 +710,7 @@ function highlight(node, text, words, mode, recipients) {
         let anchor;
         // Imported #numbers may refer to external PRs, never to new board IDs.
         if (m[1] && mode !== "import" && posts.has(Number(m[1]))) anchor = link(target(Number(m[1])),"","ref");
-        else if (m[2] && recipients?.includes(m[2])) anchor = link(lookup("to:"+m[2]),"","mention");
+        else if (m[2] && mentions.has(m.index)) anchor = link(lookup(mentions.get(m.index)),"","mention");
         else if (sourceIDs.has(m[0])) anchor = link(target(sourceIDs.get(m[0])),"","ref");
         else if (/^[0-9a-f]{7,40}$/.test(m[0]) && /[a-f]/.test(m[0])) anchor = link(lookup(m[0].slice(0,7)),"","sha");
         if (!anchor) continue;
@@ -707,9 +731,9 @@ function highlight(node, text, words, mode, recipients) {
   }
   emit(node,end);
 }
-function body(text, words = [], imported = false, recipients) {
+function body(text, words = [], imported = false, post) {
   const node = el("div","body");
-  highlight(node,text,words,imported ? "import" : "links",recipients);
+  highlight(node,text,words,imported ? "import" : "links",post);
   return node;
 }
 
@@ -774,7 +798,7 @@ function post(p, inThread) {
     item.append(info);
   }
   if (!p.progress || p.body !== "candidate="+p.progress.candidate)
-    item.append(body(p.body,words,!!p.imported,p.recipients));
+    item.append(body(p.body,words,!!p.imported,p));
   return item;
 }
 function preview(match) {
@@ -786,9 +810,10 @@ function preview(match) {
   title.append(heading,
                el("span","note","#" + first.id), by(first.author));
   const excerpt = link(target(match.id), match.id === first.id ? "" : match.author + " · #" + match.id + " · ", "preview");
+  const labelOnly = match.progress && match.body === "candidate="+match.progress.candidate;
   const text = !match.summary ? match.body : reportText(match,!!words.length) +
-    (match.body === "candidate="+match.progress.candidate ? "" : " · "+match.body);
-  highlight(excerpt,text,words,"preview");
+    (labelOnly ? "" : " · "+match.body);
+  highlight(excerpt,text,words,"preview",labelOnly ? null : match);
   summary.append(title);
   if (issues.has(match.root)) title.append(badges(issues.get(match.root)));
   if (text.trim()) summary.append(excerpt);
@@ -1086,7 +1111,7 @@ function compose(p) {
   if (!writable) return;
   replying = p?.id;
   $("form").reset();
-  if (p && /^(w\d{2,}|coordinator)$/.test(p.author)) $("draft").value = "@" + p.author + " ";
+  if (p && /^(w\d{2,}|coordinator)$/.test(p.author)) $("draft").value = "@" + p.author + ":\n";
   $("compose-title").textContent = p ? "Reply to #" + p.id + " · " + p.author : "New thread";
   $("subject-input").hidden = !!p;
   $("subject-input").required = !p;

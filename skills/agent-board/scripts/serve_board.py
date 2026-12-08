@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import board_store as store
-from board import connect, post, read_post
+from board import MENTIONS, connect, post, read_post
 from board_issues import states
 from board_search import Index, ranked
 
@@ -83,6 +83,10 @@ def document(snapshot=None):
         "@SEARCH@", (HERE / "board_search.js").read_text(encoding="utf-8")
     )
     page = page.replace("@NONCE@", secrets.token_urlsafe(18))
+    # Python's word characters include Unicode letters and numbers. JS \w
+    # is ASCII even in Unicode mode, which can split quoted contractions.
+    pattern = MENTIONS.pattern.replace(r"\w", r"[\p{L}\p{N}_]")
+    page = page.replace("@MENTIONS@", json.dumps(pattern))
     page = page.replace("@CONNECT@", "'self'" if snapshot is None else "'none'")
     # The HTML parser must never see a closing script tag in a post.
     data = json.dumps(snapshot, separators=(",", ":")).replace("<", r"\u003c")

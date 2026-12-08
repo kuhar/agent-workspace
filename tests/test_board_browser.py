@@ -234,8 +234,18 @@ class BrowserTests(unittest.TestCase):
             return json.loads(subprocess.check_output([cli, *args], cwd=path))
 
         self.assertEqual(Path(call("init", path)["run"]), path / ".agent-board")
-        for name in ("Sam", "sam"):
-            call("--as", "peer", "send", "--to", name, "Ready")
+        for author, name in (("peer", "Sam"), ("observer", "sam")):
+            call("--as", author, "send", "--to", name, "Ready")
+        reply = call("--as", "user", "reply", "1", "@peer—thanks and @everyone…")
+        self.assertEqual(reply["recipients"], ["observer", "peer"])
+        call(
+            "--as",
+            "user",
+            "reply",
+            "1",
+            "@here, @all: `@everyone` mail@here\n> @all\n```\n@peer @everyone\n```\n"
+            "    echo @everyone\n‘J’étais avec @everyone hier’\nSee @peer’s patch.",
+        )
         expected = [p["id"] for p in call("--as", "Sam", "inbox")["posts"]]
         self.assertEqual(expected, [1])
         self.assertEqual([p["id"] for p in call("search", "TO:Sam")["posts"]], expected)
@@ -246,6 +256,26 @@ class BrowserTests(unittest.TestCase):
             run(cli, "serve", cwd=path, stdout=subprocess.PIPE, text=True) as p,
         ):
             for url in (html.as_uri(), p.stdout.readline().strip()):
+                b.open(url + "#view=threads&q=id%3A4")
+                b.expect("$('.preview .mention')")
+                self.assertEqual(
+                    b.js(
+                        "return [...document.querySelectorAll('a.preview span.mention')].map(s=>s.textContent)"
+                    ),
+                    ["@here", "@all", "@peer"],
+                )
+                b.open(url + "#post=1")
+                b.expect("$('.body .mention')?.textContent==='@Sam'")
+                self.assertEqual(
+                    b.js(
+                        "return [...document.querySelectorAll('#messages .mention')].map(a=>a.textContent)"
+                    ),
+                    ["@Sam", "@peer", "@everyone", "@here", "@all", "@peer"],
+                )
+                b.js("$('#post-3 .mention:last-child').click()")
+                b.expect(
+                    """$('#search').value==='"@everyone"' && $('#post-3 .mention mark')"""
+                )
                 b.open(url + "#post=1")
                 b.expect("$('.body .mention')?.textContent==='@Sam'")
                 b.js("$('.body .mention').click()")
@@ -344,20 +374,34 @@ class BrowserTests(unittest.TestCase):
             b.expect(
                 "!$('#updates').hidden && document.activeElement===$('#post-13 .reply')"
             )
-            b.js(
-                "$('#post-13 .reply').click(); $('#draft').value='@w99 hello'; $('#send').click()"
-            )
+            prefix = b.js("$('#post-13 .reply').click(); return $('#draft').value")
+            b.js("$('#draft').value='@w99 hello'; $('#send').click()")
             b.expect(
                 "!$('#error').hidden && !$('#draft').readOnly && $('#draft').value==='@w99 hello'"
             )
             with contextlib.closing(sqlite3.connect(path / "board.sqlite3")) as db:
                 db.execute("BEGIN IMMEDIATE")
-                b.js("$('#draft').value='@w02 hello'; $('#send').click()")
+                draft = (
+                    prefix
+                    + "> Try @everyone\nUse `echo one &&\n echo @here` then ask—@w02."
+                )
+                b.js("$('#draft').value=" + json.dumps(draft) + "; $('#send').click()")
                 b.expect(
                     "$('#draft').readOnly && $('#subject-input').readOnly && $('#send').disabled"
                 )
                 db.rollback()
-            b.expect("$('#post-15.selected .mention')?.textContent==='@w02'")
+            b.expect("$('#post-15.selected')")
+            self.assertEqual(
+                b.js(
+                    "return [...document.querySelectorAll('#post-15 .mention')].map(a=>a.textContent)"
+                ),
+                ["@w01", "@w02"],
+            )
+            with contextlib.closing(sqlite3.connect(path / "board.sqlite3")) as db:
+                names = db.execute(
+                    "SELECT recipients FROM posts WHERE id=15"
+                ).fetchone()[0]
+            self.assertEqual(json.loads(names), ["w01", "w02"])
             b.open(live + "#post=11&q=cache+scorebaord")
             b.expect(marks)
             add("reply", "11", "**cache** scoreboard")

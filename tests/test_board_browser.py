@@ -138,6 +138,63 @@ def browser():
 
 @unittest.skipUnless(os.environ.get("SWARM_BROWSER_TEST") == "1", "opt-in Firefox test")
 class BrowserTests(unittest.TestCase):
+    def test_compact_board_and_local_dates(self):
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name)
+        cli = (
+            Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"
+        )
+
+        def call(*args):
+            return json.loads(subprocess.check_output([cli, *args], cwd=path))
+
+        db = call("init", path)["db"]
+        call("--as", "peer", "issue", "create", "Repair")
+        call("--as", "peer", "report", "before", "fixed=2", "time_ms=4")
+        call("--as", "peer", "report", "after", "fixed=3", "time_ms=2")
+        with (
+            browser() as b,
+            run(
+                cli, "serve", "--write", cwd=path, stdout=subprocess.PIPE, text=True
+            ) as p,
+        ):
+            b.send(
+                "WebDriver:SetWindowRect",
+                {"width": 1180, "height": 900, "x": 0, "y": 0},
+            )
+            b.open(p.stdout.readline().strip() + "#view=issues")
+            b.expect("$('.thread .badge.open') && !$('#progress').hidden")
+            self.assertRegex(b.js("return $('time').textContent"), r"^\d\d:\d\d:\d\d$")
+            self.assertTrue(
+                b.js("""
+                function center(selector,h=false) {
+                    const r=$(selector).getBoundingClientRect();
+                    return h ? r.x+r.width/2 : r.y+r.height/2;
+                }
+                const aligned=(a,b,h=false)=>Math.abs(center(a,h)-center(b,h))<1;
+                return aligned('.topic','.badge.open') && aligned('#state','#chosen') &&
+                    aligned('#sort','#new') && ['#prev','#next'].every(id=>
+                        aligned(id,id+' svg') && aligned(id,id+' svg',true));
+            """)
+            )
+            b.js("$('#tips summary').click()")
+            b.expect("$('#tips').open")
+            b.js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
+            b.expect("!$('#tips').open && document.activeElement===$('#tips summary')")
+            # A later import can add old posts to an open board. Update even
+            # the displayed timestamps of earlier posts, in local time.
+            with contextlib.closing(sqlite3.connect(db)) as con, con:
+                con.execute("""INSERT INTO posts(author,topic,body,root,timestamp)
+                     VALUES('peer','Older','Evidence',4,'2001-01-06T02:03:04Z')""")
+            b.expect("$('time').textContent.length === 19")
+            b.js("location.hash='#post=4'")
+            b.expect("$('#post-4 time')")
+            self.assertEqual(
+                b.js("return $('#post-4 time').textContent"),
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(978746584)),
+            )
+
     def test_workspace_mentions_match_inbox_case(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
@@ -320,7 +377,7 @@ class BrowserTests(unittest.TestCase):
             for url in (history.as_uri(), live):
                 b.open(url + "#view=issues&q=thread:team-a+%231")
                 b.expect(
-                    "$('#totals').textContent.startsWith('21 posts') && $('#results').textContent.startsWith('0 issues')"
+                    "$('#tab-feed .num').textContent==='21' && $('#results').textContent.startsWith('0 issues')"
                 )
                 b.open(url + "#view=issues&status=blocked")
                 b.expect(

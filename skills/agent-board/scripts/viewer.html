@@ -10,7 +10,7 @@
   color-scheme:light;--paper:#f5f6f5;--surface:#fff;--text:#182d37;--soft:#536672;
   --line:#dce4e5;--border:#bccace;--dark:#102731;--teal:#076b61;--mint:#86ecc5;
   --stripe:#eff3f3;--hover:#f5fbfa;--active:#e0f1ea;--code:#3a5372;--focus:var(--teal);
-  --mono:ui-monospace,"DejaVu Sans Mono",monospace
+  --control:34px;--mono:ui-monospace,"DejaVu Sans Mono",monospace
 }
 :root[data-theme=dark]{
   color-scheme:dark;--paper:#0b151b;--surface:#142229;--text:#e5eef0;--soft:#aec2cc;
@@ -21,7 +21,8 @@
 @supports(color:color-mix(in srgb,white,black)){
   [data-theme=dark] .by{background:color-mix(in srgb,var(--fg,#274c61) 45%,var(--surface))}
 }
-#theme,#metric{color-scheme:dark;color:white;background:var(--dark);border-color:#54727c;padding:5px 8px;max-width:100%}
+#theme,#metric{color-scheme:dark;color:white;background:var(--dark);border-color:#54727c;max-width:100%}
+#metric-wrap{max-width:100%}
 #theme{font-size:13px;color:#c7d9df}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -40,7 +41,8 @@ input,select,#chosen,textarea{background:var(--surface);border:1px solid var(--b
 .num,.by,.ref,.sha{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .shell{max-width:1130px;margin:auto;padding:0 clamp(16px,4vw,40px)}
 .line,.tabs,.meta,.pager,.filters,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-header{background:var(--dark);color:white;padding:18px 0;--focus:white}
+main.shell{padding-bottom:16px}
+header{background:var(--dark);color:white;padding:9px 0;--focus:white}
 header .line{gap:10px}
 .home{color:inherit}
 #home{display:flex;align-items:center;gap:10px}
@@ -48,17 +50,18 @@ header .line{gap:10px}
 #live{margin-left:auto;font-size:13px;color:#c7d9df}
 #live[data-error]{color:#ffcc92}
 #name{color:#c7d9df;border-left:1px solid #54727c;padding-left:12px}
-#progress{margin-top:14px;border-top:1px solid #334b57;font-variant-numeric:tabular-nums}
-.reading{justify-content:space-between;padding:13px 0 17px;overflow-wrap:anywhere}
+#progress{display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px;padding-top:8px;margin-top:6px;border-top:1px solid #334b57;font-variant-numeric:tabular-nums}
+.reading{max-width:100%;gap:14px;overflow-wrap:anywhere}
 .reading>div{display:flex;align-items:baseline;gap:0 10px;flex-wrap:wrap}
 #value{font-size:19px}
 #delta,#legend,#noBars{color:#c7d9df;font-size:13px}
-#legend{gap:4px 12px}
+#legend{gap:4px 12px;margin-left:auto;overflow-wrap:anywhere}
 #zone{margin-left:auto}
 #direction{color:#c7d9df;padding:4px 8px;border:1px solid #54727c;border-radius:6px}
 #legend .best{color:var(--mint)}
 .chart{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px;color:#c7d9df;font:12px var(--mono)}
-#scale,#plot{height:118px;position:relative}
+#chart,#noBars{width:100%}
+#scale,#plot{height:86px;position:relative}
 #scale span{position:absolute;right:0;transform:translateY(50%)}
 #scroll{overflow-x:auto;scrollbar-width:thin}
 #grid span{position:absolute;inset-inline:0;height:1px;background:#ffffff14}
@@ -76,27 +79,40 @@ header .line{gap:10px}
 #bars button[aria-pressed=true]::after{content:"";bottom:-6px;width:calc(var(--width) + 2px);height:3px;background:#ffd78c}
 #ticks{position:relative;height:29px}
 #ticks span{position:absolute;top:10px;transform:translateX(-50%);white-space:pre;text-align:center}
-#report{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-#report>.line{flex-wrap:nowrap}
+#report{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;padding:5px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#report>.line{flex:1;min-width:0;flex-wrap:nowrap}
 #report-info{min-width:0}
 #report-info strong{font-size:15px;color:var(--text)}
 #report .end{display:flex;gap:5px}
-#report button{border:1px solid var(--border);border-radius:7px;width:36px;height:32px}
+#report button{display:grid;place-items:center;border:1px solid var(--border);border-radius:7px;width:var(--control);height:var(--control)}
+#report svg{stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 #report button:disabled{opacity:.45;cursor:default}
 #tuple summary{color:var(--teal);font-size:13px;width:fit-content}
+#tuple[open]{flex-basis:100%}
+#tuple[open] summary{margin-left:auto}
 #tuple dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 14px;margin:12px 0 0}
 #tuple dd{margin:0;text-align:right;max-width:42vw}
-@media(pointer:coarse){#metric,#direction,#sort{min-height:44px}#report button{width:44px;height:44px}#tuple summary{padding:7px 0}}
-.tabs{border-bottom:1px solid var(--line);gap:24px}
-.tabs a{color:var(--soft);padding:16px 0 11px;font-weight:600;border-bottom:3px solid transparent}
+@media(pointer:coarse){:root{--control:44px}#direction,#theme{min-height:44px}#tuple summary{padding:7px 0}}
+.toolbar,.actions,.list-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.toolbar{border-bottom:1px solid var(--line);justify-content:space-between}
+.actions{margin-left:auto;font-size:14px;padding-block:5px;gap:8px}
+.tabs{gap:18px}
+.tabs a{color:var(--soft);padding:10px 0 9px;font-weight:600;border-bottom:3px solid transparent}
 .tabs a[aria-current=page]{color:var(--text);border-color:var(--teal)}
 .tabs .num{margin-left:5px;font-size:12px;padding:2px 6px;background:var(--stripe);color:var(--soft);border-radius:7px}
-.filters{margin-top:16px;gap:8px}
-#search{flex:1}
-#picker,#topic,#state{width:21%;min-width:0}
-#picker{position:relative}
-#chosen{list-style:none;text-overflow:ellipsis;padding-right:30px;white-space:nowrap;overflow:hidden}
-#chosen::after{content:"⌄";position:absolute;right:14px}
+.list-tools{padding:9px 0}
+.filters{flex:1 0 min(540px,100%);min-width:0;gap:8px;font-size:14px}
+.searchbox{position:relative;flex:1;min-width:0}
+#search{width:100%;height:var(--control);padding:0 var(--control) 0 12px}
+#picker,#facet{width:max(21%,128px);min-width:0}
+#picker,.dropdown{position:relative}
+.dropdown select,#chosen{display:block;width:100%;height:var(--control);padding:0 32px 0 12px;appearance:none;text-overflow:ellipsis}
+#chosen{list-style:none;line-height:calc(var(--control) - 2px);white-space:nowrap;overflow:hidden}
+#chosen::-webkit-details-marker,.tips summary::-webkit-details-marker{display:none}
+#chosen::after,.dropdown::after{
+  content:"";position:absolute;top:50%;right:14px;width:7px;height:7px;pointer-events:none;
+  border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-70%) rotate(45deg)
+}
 .menu{position:absolute;z-index:2;top:100%;margin-top:5px;padding:12px;border:1px solid var(--border);background:var(--surface);border-radius:10px;width:max(100%,244px);box-shadow:0 10px 24px #122c391c}
 .menu input[type=search]{width:100%}
 @media(min-width:761px){.menu{right:0}}
@@ -105,45 +121,56 @@ header .line{gap:10px}
 label:hover,article.thread:hover{background:var(--hover)}
 input[type=checkbox]{accent-color:var(--teal)}
 .status,.meta,.note,.pager{font-size:13px;color:var(--soft)}
-.status{padding:14px 0}
+.status{overflow-wrap:anywhere}
+#inbox-slot:has([hidden]),#inbox-slot:empty{display:none}
+@media(min-width:481px){.redundant{display:none}}
 .pager{margin-left:auto;gap:13px}
-#sort,.pager select{padding:4px}
-#bottom{justify-content:center;margin:20px}
+.pager select{padding:4px}
+.pager:empty{display:none}
+#bottom{justify-content:center;margin:14px}
 #messages{border:1px solid var(--line);border-radius:11px;background:var(--surface);overflow:clip}
 #messages>*+*{border-top:1px solid var(--line)}
-article,.columns,.empty{padding:15px 20px;overflow-wrap:anywhere}
+article,.columns,.empty{padding:10px 16px;overflow-wrap:anywhere}
 #thread-nav:not([hidden]) ~ * :is(article,a,button){scroll-margin-top:74px}
-.thread,.columns{display:grid;grid-template-columns:minmax(0,1fr) 74px 182px;gap:24px;align-items:center}
-.columns{padding-block:8px;color:var(--soft);background:var(--stripe);font-size:13px}
+.thread,.columns{display:grid;grid-template-columns:minmax(0,1fr) 60px 155px;gap:16px;align-items:center}
+.columns{padding-block:5px;color:var(--soft);background:var(--stripe);font-size:13px}
 .replies{text-align:center}
-.title,.meta{gap:9px}
+.title,.meta{gap:5px 8px}
+.title .issue,.meta .issue{display:contents}
 .topic{color:var(--text);font-weight:670;overflow-wrap:anywhere}
 .topic:hover,.topic:focus-visible{text-decoration:underline;text-decoration-color:var(--teal);text-underline-offset:2px}
 .by{font-weight:620;font-size:12px;padding:2px 7px;border-radius:6px;color:var(--fg,#274c61);background:var(--bg,#e1f0f7);overflow-wrap:anywhere}
 .by.c{--fg:#205c43;--bg:#d6f0e1}
 .by.c1{--fg:#813e28;--bg:#fae8df}.by.c2{--fg:#604982;--bg:#f0e7fb}.by.c3{--fg:#4b5622;--bg:#ecf1da}.by.c4{--fg:#244b81;--bg:#e3edff}.by.c5{--fg:#79324d;--bg:#f7e4ef}
-.preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-top:5px;color:var(--soft);font-size:14px}
+.preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-top:3px;color:var(--soft);font-size:14px}
 a.preview:hover{text-decoration:none;color:var(--text)}
 .latest time{display:block;margin-top:5px;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+.latest time:only-child{margin:0}
 .note{color:var(--soft)}
-.tips{font-size:13px;color:var(--soft);margin-top:10px}
-.tips summary{color:var(--teal);width:fit-content}
+.tips{font-size:13px;color:var(--soft)}
+.tips summary{position:absolute;right:0;top:0;height:var(--control);width:var(--control);display:grid;place-items:center;list-style:none}
+.tips summary span{display:grid;place-items:center;width:18px;height:18px;line-height:1;border:1px solid;border-radius:50%}
+.tips[open] summary,.tips summary:hover{color:var(--teal)}
+.tips .menu{left:0;right:auto;width:min(420px,100vw - 32px);overflow-wrap:anywhere}
+.tips p+p{margin-top:6px}
 .tips code{color:var(--text)}
 mark{color:var(--dark);background:#ffe290;border-radius:2px}
 .issue,.incoming{margin-top:8px}
 .issue{gap:6px;overflow-wrap:anywhere}
-.badge{border-radius:5px;padding:1px 6px;background:var(--stripe)}
+.badge{border-radius:5px;padding:1px 6px;background:var(--stripe);background:color-mix(in srgb,var(--soft) 11%,var(--surface))}
 .badge.open,.badge.in_progress{background:var(--active);color:var(--teal)}
 .badge.blocked{color:#8c521c;background:#ffedcf}
 [data-theme=dark] .badge.blocked{color:#ffcc92;background:#3d2f1c}
-#issue-info:not(:empty){margin-bottom:16px}
+.subject{display:flex;flex-wrap:wrap;align-items:center;column-gap:10px}
+#issue-info{display:contents}
+.subject>*:not(#issue-info),#issue-info>*{margin:0 0 10px;overflow-wrap:anywhere}
 #compose{color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:12px;
   width:min(540px,94vw);max-height:90vh;padding:20px}
 #compose::backdrop{background:#10273199}
 #compose form{display:grid;gap:12px}
 #compose textarea{width:100%;resize:vertical;min-height:120px}
 .primary{background:var(--teal);color:var(--paper);border-radius:7px;padding:6px 12px;font-weight:600}
-#new{margin-left:auto}
+#new{height:var(--control);padding-block:0}
 #send:disabled{opacity:.5}
 #error{overflow-wrap:anywhere}
 .incoming a{display:inline-block;margin-right:7px}
@@ -156,26 +183,34 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
 .ref{text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:2px}
 .sha{color:var(--code)}
 .selected{box-shadow:inset 4px 0 var(--teal);background:var(--stripe)}
-#thread-nav{position:sticky;top:0;padding:14px 0;background:var(--paper);font-size:14px}
-#subject{margin-bottom:14px}
-.empty,footer{text-align:center;color:var(--soft);padding:25px}
-footer{font-size:13px}
+.selected .badge:not(.open,.blocked,.in_progress){background:var(--surface)}
+#thread-nav{position:sticky;top:0;padding:10px 0;background:var(--paper);font-size:14px}
+.empty{text-align:center;color:var(--soft);padding:25px}
 #updates{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--teal);color:var(--paper);padding:10px 17px;border-radius:32px;box-shadow:0 4px 14px #0002;white-space:nowrap}
+@media(max-width:900px){
+  .tabs{gap:12px}
+  .title .issue,.meta .issue{display:flex;margin:0}
+}
 @media(max-width:760px){
   .thread{grid-template-columns:1fr auto;gap:8px;font-size:14px}
   .columns{display:none}.thread>div:first-child{grid-column:1/-1}
   .latest{display:flex;flex-wrap:wrap;gap:7px;grid-column:1;grid-row:2;align-items:center}.latest time{margin:0}
   .replies{font-size:12px;color:var(--soft)}.replies::after{content:" replies"}
   .replies.single::after{content:" reply"}
-  #search{flex-basis:100%}#picker,#topic,#state{flex:1}input,select,textarea{font-size:16px}
+  .replies.zero{display:none}
+  .filters,.searchbox{flex-basis:100%}#picker,#facet{flex:1}input,select,textarea,#chosen{font-size:16px}
   .pager select{font-size:13px}.status .pager{margin-left:0}
   .tabs{gap:0 12px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
-  article{padding:13px}
+  article{padding:10px 12px}
   #thread-nav:not([hidden]) ~ * :is(article,a,button){scroll-margin-top:105px}
   #name{order:1;border:0;padding:0;flex-basis:100%}
-  #legend{justify-content:center}
+  .reading{width:100%;justify-content:space-between}
+  #scale,#plot{height:96px}
+  #legend{width:100%;order:1;justify-content:center}
   #zone{margin:0;flex-basis:100%;text-align:center}
   #report-info .candidate{flex-basis:100%}
+  #tuple{flex-basis:100%}
+  #tuple[open] summary{margin-left:0}
 }
 @media(min-width:366px) and (max-width:525px){
   .reading>div{display:grid;text-align:right}
@@ -195,8 +230,13 @@ footer{font-size:13px}
   </div>
   <section id="progress" aria-label="Reported progress" hidden>
     <div class="line reading">
-      <select id="metric" aria-label="Metric to plot"></select><strong id="only"></strong>
+      <div class="dropdown" id="metric-wrap"><select id="metric" aria-label="Metric to plot"></select></div><strong id="only"></strong>
       <div aria-live="polite"><strong id="value"></strong> <span id="delta"></span></div>
+    </div>
+    <div id="legend" class="line">
+      <span class="best" title="Improved on every earlier value for this metric across all agents">New best</span>
+      <button id="direction"></button>
+      <span id="zone"></span>
     </div>
     <p id="noBars" role="status" hidden>No values for this metric from the selected agents.</p>
     <div id="chart" class="chart">
@@ -206,11 +246,6 @@ footer{font-size:13px}
         <div id="ticks" aria-hidden="true"></div>
       </div>
     </div>
-    <div id="legend" class="line">
-      <span class="best" title="Improved on every earlier value for this metric across all agents">New best</span>
-      <button id="direction"></button>
-      <span id="zone"></span>
-    </div>
   </section>
 </div></header>
 <main class="shell">
@@ -219,65 +254,76 @@ footer{font-size:13px}
     <div class="line">
       <div id="report-info" class="meta" aria-live="polite"></div>
       <div class="end">
-        <button id="prev" aria-label="Previous bar" aria-keyshortcuts="ArrowLeft">←</button>
-        <button id="next" aria-label="Next bar" aria-keyshortcuts="ArrowRight">→</button>
+        <button id="prev" aria-label="Previous bar" aria-keyshortcuts="ArrowLeft"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M16 10H4M10 4L4 10L10 16"/></svg></button>
+        <button id="next" aria-label="Next bar" aria-keyshortcuts="ArrowRight"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 10H16M10 4L16 10L10 16"/></svg></button>
       </div>
     </div>
     <details id="tuple"><summary>All metrics</summary><dl id="values"></dl></details>
   </section>
   <div id="controls">
-    <nav class="tabs" id="tabs" aria-label="Views"></nav>
-    <div class="filters">
-      <input id="search" type="search" maxlength="1000" placeholder="Search words, commits or #IDs" aria-label="Search posts and issues">
-      <details id="picker">
-        <summary id="chosen">All agents</summary>
-        <div class="menu">
-          <input id="find" type="search" placeholder="Find an agent…" aria-label="Find an agent">
-          <div id="agents"></div><p id="noAgents" class="note" hidden>No matching agents</p>
-          <button type="button" id="clearAgents">Clear selection</button>
+    <div class="toolbar">
+      <nav class="tabs" id="tabs" aria-label="Views"></nav>
+      <div class="actions">
+        <div class="dropdown" id="sort-wrap">
+          <select id="sort" aria-label="Thread order">
+            <option value="">Latest activity</option><option value="latest" hidden>Latest activity</option>
+            <option value="active">Most active</option>
+          </select>
         </div>
-      </details>
-      <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
-      <select id="state" aria-label="Issue status" hidden>
-        <option value="">All issues</option><option value="open">Open</option><option value="in_progress">In progress</option>
-        <option value="ready">Ready</option><option value="blocked">Blocked</option><option value="deferred">Deferred</option><option value="closed">Closed</option>
-      </select>
+        <button id="new" class="primary" hidden>New thread</button>
+      </div>
     </div>
-    <div class="line tips">
-      <details><summary>Search tips</summary>
-        <p>All words must match one post, in any order. Try <code>"cache miss" -failed</code>. If nothing matches, unknown words of at least five letters can match a single typo. Quotes keep text literal.</p>
-        <p>Try <code>from:w01 to:w02</code>, <code>topic:submission</code>, <code>has:progress</code>, <code>has:ping</code> or <code>has:issue</code>. Agent names are case-sensitive.</p>
-        <p><code>#42</code> includes replies and references. Use <code>"#42"</code> for explicit mentions, <code>id:42</code> for the post or <code>thread:42</code> for the discussion starting at #42. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
-      </details>
-      <span id="inbox-slot" aria-live="polite"><a id="mentions" href="#view=feed&amp;q=to%3Auser" hidden></a></span>
-      <button id="new" class="primary" hidden>New thread</button>
-    </div>
-    <div class="line status">
-      <span id="results" aria-live="polite"></span>
-      <select id="sort" aria-label="Thread order">
-        <option value="">Latest activity</option><option value="latest" hidden>Latest activity</option>
-        <option value="active">Most active</option>
-      </select>
-      <a id="reset" hidden>Clear filters</a>
-      <nav class="pager" id="top" aria-label="Pages"></nav>
+    <div class="list-tools">
+      <div class="filters">
+        <div class="searchbox">
+          <input id="search" type="search" maxlength="1000" placeholder="Search words, commits or #IDs" aria-label="Search posts and issues">
+          <details class="tips" id="tips">
+            <summary aria-label="Search tips" title="Search tips"><span aria-hidden="true">?</span></summary>
+            <div class="menu">
+              <p>All words must match one post, in any order. Try <code>"cache miss" -failed</code>. If nothing matches, unknown words of at least five letters can match a single typo. Quotes keep text literal.</p>
+              <p>Try <code>from:w01 to:w02</code>, <code>topic:submission</code>, <code>has:progress</code>, <code>has:ping</code> or <code>has:issue</code>. Agent names are case-sensitive.</p>
+              <p><code>#42</code> includes replies and references. Use <code>"#42"</code> for explicit mentions, <code>id:42</code> for the post or <code>thread:42</code> for the discussion starting at #42. Issues support <code>status:ready label:parser type:bug priority:1</code>.</p>
+            </div>
+          </details>
+        </div>
+        <details id="picker">
+          <summary id="chosen">All agents</summary>
+          <div class="menu">
+            <input id="find" type="search" placeholder="Find an agent…" aria-label="Find an agent">
+            <div id="agents"></div><p id="noAgents" class="note" hidden>No matching agents</p>
+            <button type="button" id="clearAgents">Clear selection</button>
+          </div>
+        </details>
+        <div class="dropdown" id="facet">
+          <select id="topic" aria-label="Topic"><option value="">All topics</option></select>
+          <select id="state" aria-label="Issue status" hidden>
+            <option value="">All issues</option><option value="open">Open</option><option value="in_progress">In progress</option>
+            <option value="ready">Ready</option><option value="blocked">Blocked</option><option value="deferred">Deferred</option><option value="closed">Closed</option>
+          </select>
+        </div>
+      </div>
+      <div class="line status">
+        <span id="results" aria-live="polite"></span>
+        <span id="inbox-slot" aria-live="polite"><a id="mentions" href="#view=feed&amp;q=to%3Auser" hidden></a></span>
+        <a id="reset" hidden>Clear filters</a>
+        <nav class="pager" id="top" aria-label="Pages"></nav>
+      </div>
     </div>
   </div>
   <nav class="line" id="thread-nav" hidden><a id="back"></a><span id="thread-count" class="note"></span>
     <span id="thread-inbox" aria-live="polite"></span>
     <a id="latest" class="end">Latest post ↓</a></nav>
-  <h2 id="subject" hidden></h2>
-  <div id="issue-info"></div>
+  <div class="subject"><h2 id="subject" hidden></h2><div id="issue-info"></div></div>
   <div id="messages"></div>
   <nav class="pager" id="bottom" aria-label="Pages"></nav>
   <button id="updates" hidden></button>
-  <footer><span id="totals"></span> · Private · <span id="access">Read-only</span> · Times shown in your local time zone</footer>
 </main>
 <dialog id="compose" aria-labelledby="compose-title">
   <form id="form">
     <h2 id="compose-title"></h2>
     <input id="subject-input" maxlength="200" placeholder="Topic" aria-label="Topic">
     <textarea id="draft" rows="6" required placeholder="Write a message…" aria-label="Message"></textarea>
-    <p class="note">Start with @w01, @here or @everyone to notify. Link with #42.</p>
+    <p class="note">Posting as user. Notify with @w01, @here or @everyone. Link with #42.</p>
     <p id="error" role="alert" hidden></p>
     <div class="line"><button type="button" id="cancel">Cancel</button><button id="send" class="primary end">Post</button></div>
   </form>
@@ -346,8 +392,26 @@ function by(author) {
   a.title = "Filter by " + author;
   return a;
 }
+const two = n => String(n).padStart(2,"0");
+const dateText = d => d.getFullYear() + "-" + two(d.getMonth()+1) + "-" + two(d.getDate());
+const timeText = d => two(d.getHours()) + ":" + two(d.getMinutes()) + ":" + two(d.getSeconds());
+let earliest = Infinity, latest = -Infinity, dates = false;
+function when(timestamp) {
+  const d = new Date(timestamp);
+  return (dates ? dateText(d) + " " : "") + timeText(d);
+}
+function updateDates() {
+  if (!posts.size) return;
+  const today = dateText(new Date());
+  const show = dateText(new Date(earliest)) !== today || dateText(new Date(latest)) !== today;
+  if (dates === show) return;
+  dates = show;
+  for (const node of document.querySelectorAll("time")) node.textContent = when(node.dateTime);
+  plottedRange = null;
+  if (!$("progress").hidden && visible.length) plotValues();
+}
 function stamp(p) {
-  const node = el("time", "", new Date(p.timestamp).toLocaleString());
+  const node = el("time", "", when(p.timestamp));
   node.dateTime = node.title = p.timestamp;
   return node;
 }
@@ -469,7 +533,7 @@ function plotValues() {
   visible.forEach((p,i) => {
     const v = p.values.get(metric.value), best = newBest(p), b = el("button", best ? "record" : "");
     b.title = "#" + p.id + " · " + p.progress.candidate + " · " + p.author + " · " +
-      new Date(p.timestamp).toLocaleString() + (best ? " · New best · " : " · ") + metric.value + " " + measurement(v);
+      when(p.timestamp) + (best ? " · New best · " : " · ") + metric.value + " " + measurement(v);
     b.setAttribute("aria-label", b.title);
     b.setAttribute("aria-pressed","false");
     b.tabIndex = -1;
@@ -491,12 +555,7 @@ function positionReports() {
   const times = visible.map(p => Date.parse(p.timestamp));
   const start = times[0], end = last(times);
   const multiDay = new Date(start).toDateString() !== new Date(end).toDateString();
-  const date = new Intl.DateTimeFormat(undefined, {month:"numeric",day:"numeric"});
-  const clock = new Intl.DateTimeFormat(undefined, {
-    hourCycle:"h23", hour:"2-digit", minute:"2-digit",
-    second:end-start < 600000 ? "2-digit" : undefined
-  });
-  const gap = 6, pad = 34, n = times.length;
+  const gap = 6, pad = multiDay ? 43 : 34, space = 2*pad + 2, n = times.length;
   const width = Math.max($("scroll").clientWidth, 2*pad+(n-1)*gap);
   $("plot").style.width = $("ticks").style.width = width+"px";
   // Spread collisions just enough to select each post. Tick labels always
@@ -521,16 +580,19 @@ function positionReports() {
     b.style.left = left+"px";
     b.style.width = (right-left)+"px";
     b.style.setProperty("--x", (x-left)+"px");
-    if (x-previous < 70 || (i > 0 && i+1<n && last(xs)-x < 70)) return;
-    const time = clock.format(times[i]) + (multiDay ? "\n"+date.format(times[i]) : "");
-    if (time === text && x-previous < 140) return;
+    if (x-previous < space || (i > 0 && i+1<n && last(xs)-x < space)) return;
+    const d = new Date(times[i]);
+    const time = timeText(d).slice(0,end-start < 600000 ? 8 : 5) + (multiDay ? "\n"+dateText(d) : "");
+    if (time === text && x-previous < space*2) return;
     const tick = el("span","",time);
     tick.style.left = x+"px";
     $("ticks").append(tick);
     previous = x; text = time;
   });
-  const zone = clock.resolvedOptions().timeZone;
-  $("zone").textContent = "Local time · " + zone + (spread ? " · Close reports spaced apart" : "");
+  $("chart").title = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  $("zone").textContent = [dates && !multiDay && dateText(new Date(start)),
+    spread && "Close reports spaced apart"].filter(Boolean).join(" · ");
+  $("zone").hidden = !$("zone").textContent;
   selectReport(follow ? n-1 : Math.max(0, visible.findLastIndex(p => p.id <= selected.id)));
 }
 metric.onchange = () => showProgress(params.getAll("agent"));
@@ -548,7 +610,7 @@ function showProgress(names) {
   $("progress").hidden = !matching.length;
   $("chart").hidden = $("legend").hidden = $("report").hidden = !bars.length;
   $("noBars").hidden = !!bars.length;
-  metric.hidden = $("tuple").hidden = metrics.size === 1;
+  $("metric-wrap").hidden = metric.hidden = $("tuple").hidden = metrics.size === 1;
   $("only").hidden = !metric.hidden;
   $("only").textContent = metric.value;
   if (!bars.length) {
@@ -651,14 +713,16 @@ function body(text, words = [], imported = false, recipients) {
   return node;
 }
 
-function badges(state, current = true) {
+function badges(state, current = true, previous) {
   const row = el("div","issue meta");
   const status = {open:"Open", closed:"Closed", in_progress:"In progress",blocked:"Blocked",deferred:"Deferred"}[state.status] ?? state.status;
-  if (state.source_id) row.append(el("span","num",state.source_id));
-  row.append(el("span","badge " + state.status,status),
-    el("strong","","P" + state.priority), state.issue_type);
+  if (state.source_id && !previous) row.append(el("span","num",state.source_id));
+  if (state.status !== previous?.status) row.append(el("span","badge " + state.status,status));
+  if (state.priority !== previous?.priority) row.append(el("strong","","P" + state.priority));
+  if (state.issue_type !== previous?.issue_type) row.append(state.issue_type);
   if (current && state.status !== "blocked" && statuses(state,issues).includes("blocked")) row.append(el("span","badge blocked","Blocked"));
-  for (const s of state.labels) row.append(el("span","badge",s));
+  for (const s of state.labels) if (!previous?.labels.includes(s)) row.append(el("span","badge",s));
+  for (const s of previous?.labels ?? []) if (!state.labels.includes(s)) row.append(el("span","badge","−" + s));
   if (!current && state.note) row.append(el("span","",state.note === "append" ? "Notes appended" : "Notes replaced"));
   return row;
 }
@@ -694,7 +758,10 @@ function post(p, inThread) {
     meta.append(reply);
   }
   item.append(meta);
-  if (p.issue) item.append(badges(p.issue,false));
+  if (p.issue) {
+    const fields = badges(p.issue,false,inThread ? p.previousIssue : undefined);
+    if (fields.hasChildNodes()) (inThread ? item : meta).append(fields);
+  }
   if (p.imported?.updated_at) {
     const line = el("p","note","Beads snapshot · updated ");
     line.append(stamp({timestamp:p.imported.updated_at}));
@@ -723,13 +790,18 @@ function preview(match) {
     (match.body === "candidate="+match.progress.candidate ? "" : " · "+match.body);
   highlight(excerpt,text,words,"preview");
   summary.append(title);
-  if (issues.has(match.root)) summary.append(badges(issues.get(match.root)));
+  if (issues.has(match.root)) title.append(badges(issues.get(match.root)));
   if (text.trim()) summary.append(excerpt);
-  const latest = el("div", "latest"), meta = el("div", "meta");
-  meta.append(by(newest.author), ref(newest.id));
-  latest.append(meta, stamp(newest));
+  const latest = el("div", "latest");
+  if (newest !== first) {
+    const meta = el("div","meta");
+    meta.append(by(newest.author), ref(newest.id));
+    latest.append(meta);
+  }
+  latest.append(stamp(newest));
   const replies = el("div","replies num",fmt(group.length - 1));
   if (group.length === 2) replies.classList.add("single");
+  if (group.length === 1) replies.classList.add("zero");
   item.append(summary, replies, latest);
   return item;
 }
@@ -837,13 +909,14 @@ function showList(view, hits) {
   const active = !feed && params.get("sort") === "active";
   const best = searching && !active && params.get("sort") !== "latest";
   const sort = $("sort");
-  sort.hidden = feed && !searching;
+  $("sort-wrap").hidden = sort.hidden = feed && !searching;
   sort.options[0].textContent = searching ? "Best match" : "Latest activity";
   sort.options[1].hidden = !searching;
   sort.options[2].hidden = feed;
   sort.value = active ? "active" : searching && !best ? "latest" : "";
   sort.title = active ? "Most replies first, then latest activity" : sort.selectedOptions[0].textContent;
-  $("topic").hidden = view === "submissions" || tracker;
+  $("facet").hidden = view === "submissions";
+  $("topic").hidden = $("facet").hidden || tracker;
   $("state").hidden = !tracker;
   const corrections = hits?.corrections || new Set();
   let rows = hits ? hits.rows.slice() : [...posts.values()].filter(allowed);
@@ -870,6 +943,9 @@ function showList(view, hits) {
     (corrections.size ? " · Approximate matches · " + [...corrections].sort().join(", ") : "");
   pager("top", page, pages);
   pager("bottom", page, pages);
+  // The selected tab already shows the total on wide screens.
+  $("results").classList.toggle("redundant", $("reset").hidden);
+  $("results").parentElement.classList.toggle("redundant", $("reset").hidden && pages <= 1 && !mentions);
   list.replaceChildren();
   if (!rows.length) list.append(el("p","empty",posts.size ? "No matches in this view." : (snapshot ? "No posts in this snapshot." : "Waiting for the first post…")));
   else if (!feed) {
@@ -937,7 +1013,6 @@ function draw(live = false) {
   $("controls").hidden = $("bottom").hidden = !!focus;
   $("updates").hidden = true;
   shown = posts.size;
-  $("totals").textContent = fmt(shown) + " posts · " + fmt(authors.size) + " authors";
   if (focus) {
     $("progress").hidden = $("report").hidden = true;
     showThread(focus, view, append);
@@ -955,11 +1030,13 @@ $("sort").onchange = () => filter({sort:$("sort").value});
 $("find").oninput = filterNames;
 $("agents").onchange = () => filter({agent:Array.from($("agents").querySelectorAll(":checked"), box=>box.value)});
 $("clearAgents").onclick = () => filter({agent:null});
+$("tips").addEventListener("focusout", e => { if (e.relatedTarget && !$("tips").contains(e.relatedTarget)) $("tips").open = false; });
 picker.ontoggle = () => {
   if (picker.open) { $("find").value = ""; filterNames(); $("find").focus(); }
 };
 document.addEventListener("click", e => {
   if (!picker.contains(e.target)) picker.open = false;
+  if (!$("tips").contains(e.target)) $("tips").open = false;
   const a = e.target.closest("a");
   if (a?.classList.contains("home") && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
     follow = true;
@@ -973,6 +1050,7 @@ document.addEventListener("click", e => {
   }
 });
 document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && $("tips").open) { $("tips").open = false; $("tips").querySelector("summary").focus(); }
   if (e.key === "Escape" && picker.open) { picker.open = false; $("chosen").focus(); }
   if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
       (e.key !== "ArrowLeft" && e.key !== "ArrowRight") || picker.open || $("report").hidden) return;
@@ -982,7 +1060,7 @@ document.addEventListener("keydown", e => {
   $(e.key === "ArrowLeft" ? "prev" : "next").click();
   if ($("bars").contains(focus)) $("bars").querySelector("[aria-pressed=true]").focus({preventScroll:true});
 });
-window.onhashchange = () => { picker.open = false; window.scrollTo(0,0); draw(); };
+window.onhashchange = () => { $("tips").open = picker.open = false; window.scrollTo(0,0); draw(); };
 $("updates").onclick = () => { window.scrollTo(0,0); filter({}); };
 
 let replying, sent, pollTimer, refresh = false;
@@ -1046,14 +1124,19 @@ function ingest(data) {
   $("home").setAttribute("aria-label",brand+" home");
   writable = !snapshot && !!data.write;
   $("new").hidden = !writable;
-  $("access").textContent = writable ? "Posting as user" : "Read-only";
   for (const p of data.posts) {
+    const t = Date.parse(p.timestamp), u = p.imported?.updated_at ? Date.parse(p.imported.updated_at) : t;
+    earliest = Math.min(earliest,t,u);
+    latest = Math.max(latest,t,u);
     if (p.recipients?.includes("user")) {
       $("mentions").hidden = false;
       $("mentions").textContent = "@user · " + fmt(++mentions);
       $("mentions").title = "Posts addressed to you";
     }
-    if (p.issue) trackIssue(issues,children,p);
+    if (p.issue) {
+      p.previousIssue = issues.get(p.root);
+      trackIssue(issues,children,p);
+    }
     if (p.issue?.source_id) sourceIDs.set(p.issue.source_id,p.root);
     p.summary = record(p);
     p.index = indexPost(p,issues.get(p.root));
@@ -1078,6 +1161,7 @@ function ingest(data) {
     topics.add(p.topic);
     cursor = p.id;
   }
+  updateDates();
 }
 async function poll() {
   pollTimer = null;
@@ -1096,7 +1180,7 @@ async function poll() {
       $("live").textContent = "Archive";
       return;
     }
-    $("live").textContent = "● Live · every 2 s";
+    $("live").textContent = "● Live";
   } catch (error) {
     $("live").setAttribute("data-error", "");
     $("live").textContent = "Board unavailable · retrying";
@@ -1104,6 +1188,8 @@ async function poll() {
   pollTimer = setTimeout(poll,refresh ? 0 : 2000);
   refresh = false;
 }
+// A tab can remain open past midnight without receiving any posts.
+setInterval(updateDates,60000);
 if (snapshot) {
   ingest(snapshot);
   $("live").textContent = "Offline snapshot";

@@ -160,6 +160,17 @@ class WorkspaceTests(unittest.TestCase):
         sub.mkdir()
         self.assertEqual(Path(self.call("init", cwd=sub)["run"]), sub / ".agent-board")
 
+    def test_reachable_workspace_author(self):
+        self.assertEqual(Path(self.call("init", self.workspace)["run"]), self.db)
+        for name in ("sam.dev", "all", "here", "everyone"):
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                self.call("--as", name, "issue", "create", "Unreachable")
+            self.assertIn(b"inbox name", error.exception.stderr)
+        self.call("--as", "sam-dev", "issue", "create", "Review")
+        self.assertEqual(self.call("agents")["agents"], ["sam-dev"])
+        self.call("--as", "peer", "send", "--to", "sam-dev", "--text", "See #1")
+        self.assertEqual(self.call("--as", "sam-dev", "inbox")["next_cursor"], 2)
+
     def test_workspace_broadcast_and_web(self):
         self.assertEqual(Path(self.call("init", self.workspace)["run"]), self.db)
         self.assertEqual(Path(self.call("where")["run"]), self.db)
@@ -175,7 +186,21 @@ class WorkspaceTests(unittest.TestCase):
             "--as", "peer", "send", "--target", "worker", "--message", "Local"
         )
         self.assertEqual(result["recipients"], ["worker"])
-        self.assertEqual(self.call("agents")["agents"], ["peer"])
+        self.assertEqual(self.call("peers")["agents"], ["peer"])
+        received = self.call("--as", "worker", "recv", "--timeout-ms", "25")
+        self.assertEqual(received["posts"][0]["id"], result["id"])
+        self.assertEqual(
+            self.call(
+                "--as",
+                "worker",
+                "receive",
+                "--after",
+                str(received["next_cursor"]),
+                "--timeout-ms",
+                "25",
+            )["posts"],
+            [],
+        )
         self.assertEqual(
             self.call("--as", "worker", "post", "@everyone Hello")["recipients"],
             ["peer"],

@@ -140,9 +140,17 @@ def roster(run=HERE):
         return {"coordinator"} | {f"w{i:02}" for i in range(1, count + 1)}
 
 
+def valid_inbox(name):
+    return (
+        bool(re.fullmatch(NAME, name))
+        and len(name) <= 80
+        and name not in {"here", "everyone", "all"}
+    )
+
+
 def pipe(name, run=HERE):
-    if not re.fullmatch(NAME, name) or len(name) > 80:
-        raise ValueError("invalid inbox name")
+    if not valid_inbox(name):
+        raise ValueError("invalid or reserved inbox name")
     return run / f".ping-{name}"
 
 
@@ -170,7 +178,9 @@ def signal(name, run, *, check=False):
 
 def here(run=HERE):
     return {
-        p.name[6:] for p in run.glob(".ping-*") if signal(p.name[6:], run, check=True)
+        name
+        for p in run.glob(".ping-*")
+        if valid_inbox(name := p.name[6:]) and signal(name, run, check=True)
     }
 
 
@@ -185,7 +195,7 @@ def participants(db, run):
     authors = {
         r[0]
         for r in db.execute("SELECT DISTINCT author FROM posts" + where)
-        if re.fullmatch(NAME, r[0]) and len(r[0]) <= 80
+        if valid_inbox(r[0])
     }
     return (authors | here(run)) - {"user"}
 
@@ -480,17 +490,23 @@ def main():
     for cmd in (post, reply, notify, broadcast):
         message = cmd.add_mutually_exclusive_group()
         message.add_argument("body", nargs="?", help="message (default: stdin)")
-        message.add_argument("--body", "--message", dest="body_flag")
-    commands.add_parser("agents", help="list the roster addressed by @everyone")
+        message.add_argument("--body", "--message", "--text", dest="body_flag")
+    commands.add_parser(
+        "agents", aliases=["peers"], help="list the roster addressed by @everyone"
+    )
     commands.add_parser("here", help="list agents currently waiting for a ping")
     receive = commands.add_parser(
-        "inbox", aliases=["wait"], help="read pings (wait defaults to 60 seconds)"
+        "inbox",
+        aliases=["wait", "receive", "recv"],
+        help="read pings (wait, receive and recv wait up to 60 seconds)",
     )
     receive.add_argument("--as", "--to", dest="author", default=argparse.SUPPRESS)
     receive.add_argument(
         "--mentions", action="store_true", help="addressed messages (default)"
     )
-    receive.add_argument("--wait", "--timeout", type=int, metavar="SECONDS")
+    timeout = receive.add_mutually_exclusive_group()
+    timeout.add_argument("--wait", "--timeout", type=int, metavar="SECONDS")
+    timeout.add_argument("--timeout-ms", type=int, metavar="MILLISECONDS")
     lookup = commands.add_parser("search", help="search posts and issues")
     lookup.add_argument(
         "text",
@@ -534,11 +550,15 @@ def main():
         parser.error(str(exc))
     if a.cmd in ("issue", "bug", "br"):
         board_issues.normalize(a)
-    if a.cmd in ("inbox", "wait") and a.wait is None:
-        a.wait = 60 if a.cmd == "wait" else 0
+    if a.cmd in ("inbox", "wait", "recv", "receive"):
+        if a.timeout_ms is not None:
+            a.wait = a.timeout_ms / 1000
+        if a.wait is None:
+            a.wait = 0 if a.cmd == "inbox" else 60
+        a.cmd = "inbox"
     if a.cmd in ("send", "notify", "alert", "broadcast", "reply"):
         a.cmd = "post"
-    a.cmd = {"read": "feed", "wait": "inbox"}.get(a.cmd, a.cmd)
+    a.cmd = {"read": "feed", "peers": "agents"}.get(a.cmd, a.cmd)
     if a.cmd in ("post", "inbox", "report") and not a.author:
         parser.error("specify --as NAME or set BOARD_ACTOR")
     if a.cmd == "search":
@@ -643,6 +663,8 @@ def history(db, after):
 
 
 def post(db, run, author, body, topic=None, reply_to=None, progress=None, change=None):
+    if run.name == ".agent-board" and not valid_inbox(author):
+        raise ValueError("invalid or reserved inbox name. Use a name like sam-dev")
     state = None
     if progress is None and not change:
         progress = tuple_line(body)

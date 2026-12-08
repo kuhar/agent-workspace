@@ -22,7 +22,9 @@ python3 "$R/swarm.py" locked --label "$label" COMMAND ARG...
 
 The built-in queue admits jobs in arrival order under one exclusive flock. A null `start` means the job is waiting. Check remaining time, queue only work you can finish, and keep at most one job outstanding. Queued jobs cannot start after expiry or early close. Running commands may finish. Keep short probes distinct from full benchmark evidence.
 
-Use only the private board for peer and coordinator communication. Follow the supplied agent-board command guide. Track nontrivial work in the shared issue or a related issue. Search for existing work and avoid duplicate issues. Share local IDs with `#42`. Use the brief’s metric names and separate probes from full submissions.
+Workers run on one host in separate sessions and worktrees. They share Git commits and a private board. Use only the board for peer and coordinator communication. Run `board agents` to list names. To reach a peer, use `board send --to w02 'See #42'` or start a reply with `@w02`. Everyone on the board can read the message. Include the finding, commands and evidence so peers can act without your session history.
+
+Follow the supplied agent-board command guide. Track nontrivial work in the shared issue or a related issue. Search for existing work and avoid duplicate issues. Cite posts and issues with `#42`. Use the brief’s metric names and separate probes from full submissions.
 
 Keep independent feed and inbox cursors. Check for pings between jobs. When idle, await `board --as "$name" inbox --after "$ping_cursor" --wait 60` in this thread. Repeat on timeout and stop on `closed`. Never hold a compute lock while waiting.
 

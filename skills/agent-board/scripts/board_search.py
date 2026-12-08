@@ -4,6 +4,8 @@ import re
 from decimal import Decimal
 from functools import cached_property
 
+from board_model import is_work, status_matches
+
 QUERY = re.compile(
     r'(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))',
     re.IGNORECASE,
@@ -11,35 +13,6 @@ QUERY = re.compile(
 REF = re.compile(r"(?<![\w/])#([1-9][0-9]*)\b", re.ASCII)
 ALNUM = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
 SEPARATORS = bytes(i if chr(i) in ALNUM else 32 for i in range(256))
-
-
-def blocked(issue, issues, *, direct=False):
-    # br children inherit readiness constraints. Grouping by parent does
-    # not require closing the parent, and only direct blockers guard closure.
-    needs = set(issue["needs"])
-    if not direct and issue.get("source_id") and issue["issue_type"] == "epic":
-        needs.update(issue["children"])
-    parent = issue
-    while not direct and parent.get("parent") in issues:
-        parent = issues[parent["parent"]]
-        if parent.get("source_id"):
-            needs.update(i for i in parent["needs"] if issues.get(i) is not issue)
-    return sorted(i for i in needs if issues.get(i, {}).get("status") != "closed")
-
-
-def status_matches(issue, issues, value):
-    if value == issue["status"]:
-        return True
-    if value not in ("ready", "blocked") or issue["status"] not in (
-        "open",
-        "in_progress",
-    ):
-        return False
-    if blocked(issue, issues):
-        return value == "blocked"
-    return value == "ready" and (
-        not issue.get("source_id") or issue["status"] == "open"
-    )
 
 
 def matches_field(p, issue, issues, field, value):
@@ -61,7 +34,9 @@ def matches_field(p, issue, issues, field, value):
         )
     if field == "has":
         if value == "issue":
-            return bool(issue)
+            return issue is not None and is_work(issue)
+        if value == "review":
+            return bool(p.get("review"))
         if value == "ping":
             return bool(p.get("recipients"))
         return value == "progress" and bool(p.get("progress"))
@@ -72,7 +47,7 @@ def matches_field(p, issue, issues, field, value):
     if field == "type":
         return issue["issue_type"] == value
     if field == "priority":
-        return str(issue["priority"]) == value
+        return is_work(issue) and str(issue["priority"]) == value
     if field == "label":
         return any(label.lower() == value for label in issue["labels"])
     return False
@@ -94,6 +69,9 @@ def document(p, issue):
     parts = [header, p["author"], p["body"]]
     if report:
         parts.extend(f"{k}={number(v)}" for k, v in report["metrics"])
+    pr = p.get("issue", {}).get("pr") or p.get("review")
+    if pr:
+        parts.extend((pr["base"], pr["head"], pr.get("verdict", "")))
     if issue:
         parts.extend(issue["labels"])
     return header, "\n".join(parts).lower()
@@ -180,6 +158,7 @@ def rank(p, header, text, terms, issues, alternatives):
                 and (
                     key in (str(p["id"]), str(p["reply_to"]))
                     or key == str(p.get("issue", {}).get("parent"))
+                    or key == str(p.get("issue", {}).get("pr", {}).get("fixes"))
                     or key in map(str, p.get("issue", {}).get("needs", []))
                 )
             )

@@ -15,8 +15,9 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import board_store as store
-from board import MENTIONS, connect, post, read_post
-from board_issues import states
+from board import MENTIONS, connect, post, read_post, thread
+from board_issues import update_fields
+from board_model import VIEWS, in_view, initial, states, status_matches, type_name
 from board_search import Index, ranked
 
 HERE = Path(__file__).resolve().parent
@@ -77,11 +78,17 @@ def updates(db, after, archive, name, limit=BATCH, *, run=None):
     return data
 
 
+def search_script():
+    return (
+        f"const viewTypes = {json.dumps(VIEWS)};\n"
+        f"const legacy = {json.dumps([initial(''), initial('submission')])};\n"
+        + (HERE / "board_search.js").read_text(encoding="utf-8")
+    )
+
+
 def document(snapshot=None):
     page = (HERE / "viewer.html").read_text(encoding="utf-8")
-    page = page.replace(
-        "@SEARCH@", (HERE / "board_search.js").read_text(encoding="utf-8")
-    )
+    page = page.replace("@SEARCH@", search_script())
     page = page.replace("@NONCE@", secrets.token_urlsafe(18))
     # Python's word characters include Unicode letters and numbers. JS \w
     # is ASCII even in Unicode mode, which can split quoted contractions.
@@ -104,21 +111,79 @@ def matches(index_at, args):
         raise ValueError("invalid search")
     index = index_at(through)
     issues = index.issues
-    topic, view = get("topic"), get("view")
+    topic, view, status = get("topic"), get("view") or "threads", get("status")
+    if view not in ("threads", "feed", "issues", *VIEWS):
+        raise ValueError("unknown view")
     allowed = {
         p["id"]
         for p, _, _ in index.docs
         if p["id"] == p["root"]
         and (not topic or p["topic"] == topic)
-        and (
-            view != "submissions"
-            or p["topic"] == "submission"
-            and p["id"] not in issues
-        )
-        and (view != "issues" or p["id"] in issues)
+        and in_view(issues[p["id"]], view)
+        and (not status or status_matches(issues[p["id"]], issues, status))
     }
     hits = ranked(index, query, allowed, args.get("agent"))
     return [[p["id"], fixes] for _, p, fixes in hits]
+
+
+def write_request(db, run, action, data):
+    """Accept only public fields. Identity, file input and board selection stay local."""
+    if not isinstance(data, dict):
+        raise TypeError("expected a JSON object")
+    if action == "post" and "reply_to" in data:
+        required, optional = {"body", "reply_to"}, set()
+    elif action == "post":
+        required = {"topic", "body"}
+        optional = {
+            "issue_type",
+            "labels",
+            "base",
+            "head",
+            "fixes",
+            "priority",
+            "status",
+            "parent",
+            "ref",
+        }
+    elif action == "update":
+        required = {"id"}
+        optional = {
+            "issue_type",
+            "head",
+            "priority",
+            "status",
+            "reason",
+            "add_label",
+            "remove_label",
+        }
+    elif action == "review":
+        required, optional = {"id", "head", "verdict"}, {"body"}
+    else:
+        raise ValueError("unknown action")
+    if not required <= data.keys() <= required | optional:
+        raise ValueError(f"missing or unexpected fields for {action}")
+    for k, v in data.items():
+        if k in ("id", "reply_to", "parent", "fixes", "ref"):
+            valid = type(v) is int and 0 < v < 2**63
+        elif k == "priority":
+            valid = type(v) is int
+        elif k in ("labels", "add_label", "remove_label"):
+            valid = isinstance(v, list) and all(isinstance(s, str) for s in v)
+        else:
+            valid = isinstance(v, str)
+        if not valid:
+            raise ValueError(f"invalid {k}")
+    if "issue_type" in data:
+        data["issue_type"] = type_name(data["issue_type"])
+    if action == "post":
+        if len(data.get("topic", "")) > 200:
+            raise ValueError("topic too long")
+        return post(db, run, "user", **data)
+    if action == "review":
+        change = argparse.Namespace(action=action, message=data.pop("body", ""), **data)
+    else:
+        change = update_fields(**data)
+    return post(db, run, "user", None, change=change)
 
 
 def serve(db, port, archive, name, write, run):
@@ -162,6 +227,24 @@ def serve(db, port, archive, name, write, run):
                 return
             if path == prefix:
                 self.respond("text/html", page)
+            elif path == prefix + "thread":
+                try:
+                    i = int(parse_qs(query).get("id", [""])[0])
+                    if not 0 < i < 2**63 or db.is_symlink():
+                        raise ValueError("invalid post or board")
+                    uri = db.as_uri() + "?mode=ro" + ("&immutable=1" if archive else "")
+                    with closing(sqlite3.connect(uri, uri=True)) as conn:
+                        conn.row_factory = sqlite3.Row
+                        data = thread(conn, i)
+                except ValueError as exc:
+                    self.respond(
+                        "application/json", json.dumps({"error": str(exc)}), 400
+                    )
+                    return
+                except sqlite3.Error:
+                    self.send_error(503, "Board unavailable")
+                    return
+                self.respond("application/json", json.dumps(data))
             elif path == prefix + "updates":
                 try:
                     after = int(parse_qs(query).get("after", ["0"])[0])
@@ -200,7 +283,12 @@ def serve(db, port, archive, name, write, run):
             ):
                 self.send_error(403)
                 return
-            if self.path != prefix + "post":
+            action = self.path.removeprefix(prefix)
+            if not self.path.startswith(prefix) or action not in (
+                "post",
+                "update",
+                "review",
+            ):
                 self.send_error(404)
                 return
             try:
@@ -211,27 +299,11 @@ def serve(db, port, archive, name, write, run):
                 ):
                     raise ValueError("expected JSON up to 64 KiB")
                 data = json.loads(self.rfile.read(length))
-                if not isinstance(data, dict) or set(data) not in (
-                    {"topic", "body"},
-                    {"reply_to", "body"},
-                ):
-                    raise ValueError("send a topic or a reply ID and a body")
-                if not isinstance(data["body"], str) or not data["body"].strip():
-                    raise ValueError("invalid body")
-                if "topic" in data and (
-                    not isinstance(data["topic"], str) or len(data["topic"]) > 200
-                ):
-                    raise ValueError("invalid topic")
-                if "reply_to" in data and (
-                    type(data["reply_to"]) is not int
-                    or not 0 < data["reply_to"] < 2**63
-                ):
-                    raise ValueError("invalid reply ID")
                 if store.database(run) != db:
                     raise ValueError("board path changed")
                 with connect(run) as conn:
-                    result = post(conn, run, "user", **data)
-            except (ValueError, RecursionError) as exc:
+                    result = write_request(conn, run, action, data)
+            except (TypeError, ValueError, RecursionError) as exc:
                 self.respond("application/json", json.dumps({"error": str(exc)}), 400)
                 return
             except (OSError, sqlite3.Error):

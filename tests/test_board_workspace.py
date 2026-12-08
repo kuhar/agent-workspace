@@ -57,9 +57,7 @@ class WorkspaceTests(unittest.TestCase):
         self.call(
             "--as", "worker", "issue", "create", "Durable", "--status", "in_progress"
         )
-        self.assertEqual(
-            self.call("issue", "show", "1", cwd=work)[0]["title"], "Durable"
-        )
+        self.assertEqual(self.call("issue", "show", "1", cwd=work)["title"], "Durable")
         self.assertFalse((decoy / "board.sqlite3").exists())
         run = Path(
             subprocess.check_output(
@@ -118,7 +116,7 @@ class WorkspaceTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            self.call("issue", "show", str(campaign), cwd=worker)[0]["title"],
+            self.call("issue", "show", str(campaign), cwd=worker)["title"],
             "Campaign",
         )
         (run / "window.json").unlink()
@@ -246,7 +244,7 @@ class WorkspaceTests(unittest.TestCase):
             self.call("init", self.workspace)["db"], str(self.db / "board.sqlite3")
         )
         self.assertFalse((self.db / "main.sqlite3").exists())
-        self.assertEqual(self.call("issue", "show", "1")[0]["title"], "Keep this")
+        self.assertEqual(self.call("issue", "show", "1")["title"], "Keep this")
 
     def test_refuses_untrusted_or_incomplete_board(self):
         self.db.symlink_to(self.root)

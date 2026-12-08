@@ -17,6 +17,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import board_issues
+import board_model
 import board_search
 import board_store as store
 
@@ -244,7 +245,10 @@ def progress(fields, minimize=(), maximize=()):
 
 def read_post(row, *, searching=False):
     post = dict(row)
-    for field in ("progress", "recipients", "issue", "imported"):
+    state = post.pop("issue", None)
+    if state:
+        post["issue"] = board_model.decode_state(state)
+    for field in ("progress", "recipients", "imported", "review"):
         raw = post.pop(field, None)
         if raw is not None:
             # Ranking only needs to know whether this came from an import.
@@ -306,7 +310,10 @@ def arguments():
   send --to w02 'See #12'   (visible to the whole board)
   post --to here 'Waiting agents only'   (--to everyone pings the roster)
   wait --after 7 --timeout 30
-  post --topic submission 'Evidence' --progress tiles ms=17 bytes=400
+  post -t submission --title Tiles 'Evidence' --progress tiles ms=17 bytes=400
+  chat create Build -d '@w01 @w02 Ready?'
+  pr create Tiles --base BASE_SHA --head HEAD_SHA --fixes 7
+  pr review 12 --head HEAD_SHA --verdict approve
   report tiles time_ms=17 size_bytes=400
   issue create 'Stale cache' -t bug -p 1 -d 'Repro in #7'
   issue update 12 --status in_progress
@@ -369,6 +376,11 @@ def arguments():
     where = post.add_mutually_exclusive_group()
     where.add_argument("--topic", "--title")
     where.add_argument("--reply-to", type=int)
+    post.add_argument(
+        "-t", "--type", dest="issue_type", help="thread type (default discussion)"
+    )
+    board_issues.creation_options(post)
+    post.add_argument("--ref", type=int, help="cite an existing post")
     reply = commands.add_parser("reply", parents=[writer], help="reply to a post by ID")
     reply.add_argument("reply_to", type=int)
     reply.set_defaults(topic=None)
@@ -451,7 +463,7 @@ def arguments():
         cmd.add_argument("--after", "--since", type=int, default=0)
         cmd.add_argument("--limit", type=int, default=100)
     thread = commands.add_parser("thread", help="show the discussion containing a post")
-    thread.add_argument("id", type=int)
+    thread.add_argument("id", type=board_issues.issue_id)
     for cmd in (thread, feed, lookup):
         cmd.add_argument(
             "--as", dest="author", default=argparse.SUPPRESS, help=argparse.SUPPRESS
@@ -507,8 +519,11 @@ def main():
         a.author = a.author or worker(run) or os.environ.get("BOARD_ACTOR")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    if a.cmd in ("issue", "bug", "br"):
-        board_issues.normalize(a)
+    if a.cmd in board_issues.COMMANDS:
+        try:
+            board_issues.normalize(a)
+        except ValueError as exc:
+            parser.error(str(exc))
     if a.cmd in ("inbox", "wait", "recv", "receive"):
         if a.timeout_ms is not None:
             a.wait = a.timeout_ms / 1000
@@ -629,16 +644,41 @@ def history(db, after):
         after = rows[-1]["id"]
 
 
-def post(db, run, author, body, topic=None, reply_to=None, progress=None, change=None):
+def post(
+    db,
+    run,
+    author,
+    body,
+    topic=None,
+    reply_to=None,
+    progress=None,
+    change=None,
+    **fields,
+):
     if not valid_inbox(author) and not window(run):
         raise ValueError("invalid or reserved inbox name. Use a name like sam-dev")
-    state = None
-    if progress is None and not change:
-        progress = tuple_line(body)
+    state = review = None
+    if fields and reply_to is not None:
+        raise ValueError("replies inherit thread fields")
+    if not change and (topic is None) == (reply_to is None):
+        raise ValueError("supply a topic or reply ID")
     with db:
         if change:
             db.execute("BEGIN IMMEDIATE")
-            topic, reply_to, body, state = board_issues.change(db, change)
+            if change.action == "review":
+                review = board_issues.review(db, change)
+                reply_to = change.id
+                body = change.message or review["verdict"]
+            else:
+                topic, reply_to, body, state = board_issues.change(db, change)
+        elif reply_to is None:
+            if "ref" in fields:
+                body = board_issues.reference(db, fields.pop("ref"), body)
+            if fields.get("fixes") is not None or fields.get("parent") is not None:
+                db.execute("BEGIN IMMEDIATE")
+            state = board_issues.create(db, topic, **fields)
+        if progress is None and (not change or change.action in ("create", "comments")):
+            progress = tuple_line(body)
         root, topic = lookup(db, reply_to) if reply_to is not None else (None, topic)
         if not all(s.strip() for s in (author, topic, body)):
             raise ValueError("author, topic and body must be nonempty")
@@ -651,7 +691,12 @@ def post(db, run, author, body, topic=None, reply_to=None, progress=None, change
         ).lastrowid
         if root is None:
             db.execute("UPDATE posts SET root=id WHERE id=?", (i,))
-        extra = {"progress": progress, "recipients": names, "issue": state}
+        extra = {
+            "progress": progress,
+            "recipients": names,
+            "issue": state,
+            "review": review,
+        }
         # The INSERT holds the writer lock across the legacy schema check.
         columns = {r["name"] for r in db.execute("PRAGMA table_info(posts)")}
         for key, value in extra.items():
@@ -660,7 +705,11 @@ def post(db, run, author, body, topic=None, reply_to=None, progress=None, change
             if key not in columns:
                 db.execute(f"ALTER TABLE posts ADD COLUMN {key} TEXT")
             db.execute(f"UPDATE posts SET {key}=? WHERE id=?", (json.dumps(value), i))
-    result = {"id": i}
+    result = {"id": i, "root": root or i}
+    if state is not None:
+        result["issue"] = state
+    if review is not None:
+        result["review"] = review
     if names is not None:
         # Wake readers only after the post and recipient snapshot are durable.
         result.update(recipients=names, notified=[])
@@ -670,13 +719,8 @@ def post(db, run, author, body, topic=None, reply_to=None, progress=None, change
                     result["notified"].append(name)
             except (ValueError, OSError) as exc:
                 print(f"{name} notification failed: {exc}", file=sys.stderr)
-    if change:
-        if change.action == "comments":
-            return {**result, "issue_id": root, "text": body, "author": author}
-        item = {**result, "id": root or i, "post_id": i, "title": topic, **state}
-        if change.action == "create":
-            return i if change.silent else item
-        return [item]
+    if change and change.action == "create" and change.silent:
+        return i
     return result
 
 
@@ -692,7 +736,12 @@ def handle(db, a, body, run):
             progress=data,
         )
     if a.cmd == "post":
-        return post(db, run, a.author, body, a.topic, a.reply_to, a.progress)
+        fields = {
+            k: v
+            for k in ("issue_type", "base", "head", "fixes", "labels", "ref")
+            if (v := getattr(a, k, None)) is not None and v != []
+        }
+        return post(db, run, a.author, body, a.topic, a.reply_to, a.progress, **fields)
     if a.cmd == "agents":
         return {"agents": sorted(participants(db, run))}
     if a.cmd == "here":
@@ -705,9 +754,7 @@ def handle(db, a, body, run):
         )
         return page([read_post(r) for r in rows], a.after)
     if a.cmd == "thread":
-        root = lookup(db, a.id)[0]
-        rows = db.execute("SELECT * FROM posts WHERE root=? ORDER BY id", (root,))
-        return {"posts": [read_post(r) for r in rows]}
+        return thread(db, a.id)
     if a.cmd in ("issue", "br") and a.action == "import":
         from board_import import import_db
 
@@ -715,6 +762,16 @@ def handle(db, a, body, run):
     if a.cmd in ("issue", "br") and board_issues.writing(a):
         board_issues.prepare(a)
         return post(db, run, a.author, None, change=a)
+    if a.cmd == "issue" and a.action == "show":
+        return thread(db, a.id, a.scope, root_only=True)
+    if a.cmd == "issue" and a.action in ("list", "ready", "dep"):
+        with db:
+            db.execute("BEGIN")
+            issues = board_model.with_children(board_issues.current(db))
+            roots = db.execute(
+                "SELECT id, root, author, topic FROM posts WHERE id=root"
+            ).fetchall()
+        return board_issues.inspect(roots, a, issues)
     searching = a.cmd == "search" or a.action == "search"
     posts = [
         read_post(r, searching=searching)
@@ -728,6 +785,28 @@ def handle(db, a, body, run):
                 p["imported"] = json.loads(p["imported"])
         return data
     return board_issues.inspect(posts, a)
+
+
+def thread(db, i, scope=None, *, root_only=False):
+    with db:
+        db.execute("BEGIN")
+        current = None
+        if isinstance(i, str):
+            current = board_issues.current(db)
+            a = argparse.Namespace(id=i)
+            board_issues.resolve_ids(current, a)
+            i = a.id
+        root, _ = lookup(db, i)
+        if root_only and i != root:
+            raise ValueError(f"use thread ID #{root} for tracker commands")
+        rows = [
+            read_post(r)
+            for r in db.execute("SELECT * FROM posts WHERE root=? ORDER BY id", (root,))
+        ]
+        issues = board_model.states(rows)
+        if board_model.is_work(board_issues.require(issues, root, scope)):
+            issues = board_model.with_children(current or board_issues.current(db))
+    return board_issues.detail(issues, rows)
 
 
 def dump(record):

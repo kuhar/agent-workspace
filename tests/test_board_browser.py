@@ -138,6 +138,110 @@ def browser():
 
 @unittest.skipUnless(os.environ.get("SWARM_BROWSER_TEST") == "1", "opt-in Firefox test")
 class BrowserTests(unittest.TestCase):
+    def test_thread_types_and_pr_reviews(self):
+        cli = (
+            Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, browser() as b:
+
+            def call(*args):
+                return subprocess.check_output([cli, *args], cwd=tmp)
+
+            call("init", tmp)
+            call(
+                "--as",
+                "worker",
+                "chat",
+                "create",
+                "Cache",
+                "-d",
+                "Check the counter",
+                "-l",
+                "io",
+            )
+            call("--as", "worker", "reply", "1", "Race observed")
+            with run(
+                cli, "serve", "--write", cwd=tmp, stdout=subprocess.PIPE, text=True
+            ) as server:
+                url = server.stdout.readline().strip()
+                b.open(url + "#view=chats")
+                b.expect("$('#tab-chats .num').textContent==='1' && $('.thread')")
+                b.js("$('.topic').click()")
+                b.expect("$('#post-2') && !$('#edit').hidden")
+                b.open(url + "#post=2")
+                b.expect("$('#post-2.selected') && !$('#open-issue').hidden")
+                b.js(
+                    "$('#open-issue').click(); $('#kind').value='bug'; $('#draft').value='Race'; $('#send').click()"
+                )
+                b.expect(
+                    "$('#post-3.selected') && $('#issue-info').textContent.includes('bug')"
+                )
+                b.open(url + "#view=issues&q=race")
+                b.expect("$('.thread mark') && !$('#tab-chats').hidden")
+                b.js("""
+                    $('#new').click(); $('#subject-input').value='Patch';
+                    $('#kind').value='pr'; $('#kind').dispatchEvent(new Event('change'));
+                    $('#base-sha').value='a'.repeat(40); $('#head-sha').value='b'.repeat(40);
+                    $('#fixes').value='#3'; $('#draft').value='Candidate'; $('#send').click();
+                """)
+                b.expect("$('#post-4.selected') && !$('#review').hidden")
+                b.js(
+                    "$('#review').click(); $('#verdict').value='approve'; $('#send').click()"
+                )
+                b.expect("$('#post-5.selected .outdated')?.hidden")
+                b.js("$('#review').click(); $('#draft').value='Old revision'")
+                call("--as", "worker", "pr", "update", "4", "--head", "c" * 40)
+                b.js("$('#send').click()")
+                b.expect(
+                    "!$('#error').hidden && $('#error').textContent.includes('head changed') && $('#draft').value==='Old revision'"
+                )
+                b.js("$('#cancel').click()")
+                b.expect("!$('#post-5 .outdated').hidden && $('#post-6')")
+                html = Path(tmp) / "copy.html"
+                call("serve", "--dump", html)
+                for address in (html.as_uri(), url):
+                    b.open(address + "#view=prs&q=has%3Areview")
+                    b.expect("$('#tab-prs .num')?.textContent==='1' && $('.topic')")
+                    b.expect(
+                        "$('.thread .meta:has(.outdated) .sha')?.title==='b'.repeat(40) && !$('.thread .outdated').hidden"
+                    )
+                    b.js("$('.topic').click()")
+                    b.expect(
+                        "$('#post-5.selected .sha').title==='b'.repeat(40) && !$('#post-5 .outdated').hidden"
+                    )
+                    self.assertEqual(
+                        b.js("return $('#review').hidden && $('#edit').hidden"),
+                        address != url,
+                    )
+                    b.js("$('#issue-info a.ref').click()")
+                    b.expect(
+                        "$('#post-3.selected') && $('#issue-info').textContent.includes('PRs')"
+                    )
+
+                    b.js("$('#post-3 .body a.ref').click()")
+                    b.expect("$('#post-2.selected .incoming a')?.textContent==='#3'")
+
+                source = Path(tmp) / "beads.db"
+                with contextlib.closing(sqlite3.connect(source)) as db, db:
+                    db.executescript("""
+                      CREATE TABLE issues(id,title,status,created_at,issue_type,priority);
+                      INSERT INTO issues VALUES ('bd-1','Blocked','blocked','2024-01-02','chat',2);
+                    """)
+                call("issue", "import", str(source))
+                b.open(url + "#post=7")
+                b.expect("$('#post-7') && !$('#edit').hidden")
+                b.js("$('#edit').click()")
+                b.expect(
+                    "$('#edit-status').value==='blocked' && $('#kind').value==='work-chat'"
+                )
+                b.js("$('#labels').value='test'; $('#send').click()")
+                b.expect(
+                    "$('#post-8') && $('#issue-info').textContent.includes('Blocked')"
+                )
+                self.assertEqual(
+                    json.loads(call("issue", "show", "bd-1"))["labels"], ["test"]
+                )
+
     def test_compact_board_and_local_dates(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)

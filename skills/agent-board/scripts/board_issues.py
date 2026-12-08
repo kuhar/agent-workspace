@@ -1,15 +1,58 @@
-"""A br-style subset. Every change is a post in the issue's thread."""
+"""Thread commands. Every state change is an immutable post."""
 
 import argparse
-import json
 import os
 import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from board_search import blocked, results, search, status_matches
+from board_model import (
+    SPECIAL,
+    STATUSES,
+    VERDICTS,
+    blocked,
+    commit,
+    decode_state,
+    edit_labels,
+    initial,
+    is_work,
+    labels,
+    revision,
+    states,
+    status_matches,
+    type_name,
+    validate,
+)
+from board_search import results, search
 
-STATUSES = ("open", "in_progress", "deferred", "closed")
+SCOPES = ("bug", *sorted(SPECIAL))
+COMMANDS = ("issue", "br", *SCOPES)
+
+
+def update_fields(**fields):
+    """Build the same partial update as the CLI, omitting unset fields."""
+    defaults = {
+        "issue_type": None,
+        "head": None,
+        "priority": None,
+        "status": None,
+        "reason": None,
+        "add_label": (),
+        "remove_label": (),
+        "notes": None,
+        "append_notes": None,
+        "needs": None,
+    }
+    return argparse.Namespace(
+        action="update", scope=None, operation="add", **(defaults | fields)
+    )
+
+
+def creation_options(cmd):
+    cmd.add_argument("-l", "--labels", "--label", action="append", default=[])
+    cmd.add_argument("--base", help="PR base commit ID (fixed at creation)")
+    cmd.add_argument("--head", help="PR head commit ID")
+    cmd.add_argument("--fixes", type=issue_id, help="link this PR to a work item")
 
 
 def issue_id(text):
@@ -36,15 +79,22 @@ def arguments(commands):
     )
     parser = commands.add_parser(
         "issue",
-        aliases=["br", "bug"],
+        aliases=["br", *SCOPES],
         parents=[common],
-        help="track shared issues (bug defaults to -t bug)",
+        help="shared tracker commands; a type name selects that type",
     )
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser(
+    export = actions.add_parser(
         "export",
+        parents=[common],
         help="write one JSON line per issue with its current state and history",
     )
+    export.add_argument("-t", "--type", dest="issue_type", type=type_name)
+    review = actions.add_parser("review", parents=[common], help="review a local PR")
+    review.add_argument("id", type=issue_id)
+    review.add_argument("--head", required=True, help="exact commit reviewed")
+    review.add_argument("--verdict", required=True, choices=VERDICTS)
+    review.add_argument("-m", "--message", "--body", default="")
     load = actions.add_parser(
         "import",
         aliases=["import-beads"],
@@ -88,7 +138,7 @@ def arguments(commands):
             desc = cmd.add_mutually_exclusive_group()
             desc.add_argument("-d", "--description", "--body", default="")
             desc.add_argument("--description-file", help="path or - for stdin")
-            cmd.add_argument("-l", "--labels", "--label", action="append", default=[])
+            creation_options(cmd)
             cmd.add_argument("--parent", type=issue_id)
             cmd.add_argument(
                 "--silent", action="store_true", help="print the issue ID alone"
@@ -100,7 +150,7 @@ def arguments(commands):
                 type=priority,
                 help="0–4, P0–P4 or critical/high/medium/low/backlog",
             )
-            cmd.add_argument("-t", "--type", dest="issue_type")
+            cmd.add_argument("-t", "--type", dest="issue_type", type=type_name)
             cmd.add_argument(
                 "-s",
                 "--status",
@@ -117,9 +167,11 @@ def arguments(commands):
                 help="include post history (the default)",
             )
         if name == "update":
+            cmd.add_argument("--head", help="new head commit of an open PR")
             cmd.add_argument("--blocked-by", dest="needs", type=issue_id)
             cmd.set_defaults(operation="add")
             note = cmd.add_mutually_exclusive_group()
+            note.add_argument("-r", "--reason", help="explain a status change")
             note.add_argument("--notes")
             note.add_argument("--append-notes", action="append")
             cmd.add_argument("--add-label", action="append", default=[])
@@ -163,8 +215,18 @@ def normalize(a):
         "block": "dep",
         "import-beads": "import",
     }.get(a.action, a.action)
-    if a.cmd == "bug" and a.action == "create" and a.issue_type is None:
-        a.issue_type = "bug"
+    a.scope = a.cmd if a.cmd in SCOPES else None
+    if a.scope:
+        if a.action == "review" and a.scope != "pr":
+            raise ValueError("use pr review")
+        if a.action == "import" or a.action == "ready" and a.scope in SPECIAL:
+            raise ValueError(f"use issue {a.action}")
+        if a.action in ("list", "ready", "search", "export", "create"):
+            if a.issue_type and a.issue_type != a.scope:
+                raise ValueError(
+                    f"{a.scope} {a.action} conflicts with --type {a.issue_type}"
+                )
+            a.issue_type = a.scope
     if a.action == "search":
         a.text = " ".join(a.text)
     if a.action == "dep" and a.needs is None:
@@ -174,38 +236,83 @@ def normalize(a):
     a.cmd = "issue"
 
 
-def states(posts):
-    # Derive child lists once per snapshot. Keep immutable post history intact.
-    issues = {p["root"]: dict(p["issue"], children=[]) for p in posts if "issue" in p}
-    for i, state in issues.items():
-        if state.get("parent") in issues:
-            issues[state["parent"]]["children"].append(i)
-    return issues
-
-
 def current(db):
-    if not any(r["name"] == "issue" for r in db.execute("PRAGMA table_info(posts)")):
-        return {}
-    return {
-        r[0]: json.loads(r[1])
-        for r in db.execute(
-            "SELECT root, issue FROM posts WHERE issue IS NOT NULL ORDER BY id"
-        )
-    }
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(posts)")}
+    field = "issue" if "issue" in columns else "NULL"
+    rows = db.execute(f"""
+        SELECT root, {field}, topic FROM posts WHERE id IN
+          (SELECT max(id) FROM posts WHERE root=id OR {field} IS NOT NULL GROUP BY root)
+        ORDER BY root""")
+    items = {}
+    for i, raw, topic in rows:
+        state = decode_state(raw) if raw else initial(topic)
+        state.pop("note", None)
+        items[i] = state
+    return items
 
 
-def labels(values):
-    return {s.strip() for v in values for s in v.split(",") if s.strip()}
-
-
-def require(issues, i):
+def require(issues, i, scope=None):
     if i not in issues:
         raise ValueError(f"unknown issue #{i}")
-    return issues[i]
+    state = issues[i]
+    if scope is not None and scope != state["issue_type"]:
+        raise ValueError(f"#{i} has type {state['issue_type']}, expected {scope}")
+    return state
+
+
+def work_item(issues, i):
+    if not is_work(require(issues, i)):
+        raise ValueError(f"#{i} is not a work item")
+
+
+def create(
+    db,
+    topic,
+    *,
+    issue_type=None,
+    labels=(),
+    priority=None,
+    status="open",
+    base=None,
+    head=None,
+    parent=None,
+    fixes=None,
+):
+    state = initial(topic, issue_type, labels, status, priority)
+    if state["issue_type"] == "pr":
+        state["pr"] = revision(base, head)
+    elif any(v is not None for v in (base, head, fixes)):
+        raise ValueError("base, head and fixes require type pr")
+    if parent is not None or fixes is not None:
+        issues = current(db)
+        refs = argparse.Namespace(parent=parent, fixes=fixes)
+        resolve_ids(issues, refs)
+        if parent is not None:
+            work_item(issues, refs.parent)
+            state["parent"] = refs.parent
+        if fixes is not None:
+            work_item(issues, refs.fixes)
+            state["pr"]["fixes"] = refs.fixes
+    validate(state)
+    return state
+
+
+def review(db, a):
+    issues = current(db)
+    resolve_ids(issues, a)
+    state = require(issues, a.id, "pr")
+    if state["status"] != "open":
+        raise ValueError("reopen the PR before reviewing it")
+    pr = state["pr"]
+    if commit(a.head) != pr["head"]:
+        raise ValueError(f"head changed, current head is {pr['head']}")
+    if a.verdict not in VERDICTS:
+        raise ValueError("unknown review verdict")
+    return {"base": pr["base"], "head": pr["head"], "verdict": a.verdict}
 
 
 def resolve_ids(issues, a):
-    for key in ("id", "parent", "needs"):
+    for key in ("id", "parent", "needs", "fixes"):
         name = getattr(a, key, None)
         if isinstance(name, str):
             i = next((n for n, s in issues.items() if s.get("source_id") == name), None)
@@ -214,57 +321,65 @@ def resolve_ids(issues, a):
             setattr(a, key, i)
 
 
-def inspect(posts, a):
-    issues = states(posts)
+def summary(issues, root):
+    i = root["id"]
+    return {
+        "id": i,
+        "title": root["topic"],
+        "created_by": root["author"],
+        **issues[i],
+        "blocked_by": blocked(issues[i], issues),
+    }
+
+
+def detail(issues, thread):
+    root = thread[0]
+    original = root.get("imported", {})
+    notes = [original["notes"]] if original.get("notes") else []
+    for p in thread:
+        action = p.get("issue", {}).get("note")
+        if action == "set":
+            notes.clear()
+        if action:
+            notes.append(p["body"])
+    return {
+        **summary(issues, root),
+        "description": thread[0]["body"][: original.get("description_length")],
+        "posts": thread,
+        "notes": "\n".join(notes),
+    }
+
+
+def inspect(posts, a, issues=None):
+    if issues is None:
+        issues = states(posts)
     resolve_ids(issues, a)
     roots = {p["id"]: p for p in posts if p["id"] in issues}
 
-    def summary(i):
-        return {
-            "id": i,
-            "title": roots[i]["topic"],
-            "created_by": roots[i]["author"],
-            **issues[i],
-            "blocked_by": blocked(issues[i], issues),
-        }
-
-    def detail(i, thread):
-        original = roots[i].get("imported", {})
-        notes = [original["notes"]] if original.get("notes") else []
-        for p in thread:
-            action = p.get("issue", {}).get("note")
-            if action == "set":
-                notes.clear()
-            if action:
-                notes.append(p["body"])
-        return {
-            **summary(i),
-            "description": thread[0]["body"][: original.get("description_length")],
-            "posts": thread,
-            "notes": "\n".join(notes),
-        }
+    def selected(state):
+        return state["issue_type"] == a.issue_type if a.issue_type else is_work(state)
 
     if a.action == "export":
-        threads = {i: [] for i in roots}
+        threads = {i: [] for i in roots if selected(issues[i])}
         for p in posts:
             if p["root"] in threads:
                 threads[p["root"]].append(p)
-        return (detail(i, threads[i]) for i in roots)
+        return (detail(issues, thread) for thread in threads.values())
 
     if hasattr(a, "id"):
-        issue = require(issues, a.id)
+        issue = require(issues, a.id, a.scope)
         thread = [p for p in posts if p["root"] == a.id]
         if a.action == "dep":
-            return [summary(i) for i in issue["needs"]]
+            return [summary(issues, roots[i]) for i in issue["needs"]]
         if a.action == "comments":
-            return [p for p in thread if "issue" not in p]
-        return [detail(a.id, thread)]
+            return [p for p in thread[1:] if "issue" not in p]
+        raise ValueError("unknown read action")
 
     if a.limit < 0 or a.offset < 0:
         raise ValueError("negative limit or offset")
     query = getattr(a, "text", "")
     allowed = set()
-    requested_labels = labels(a.label)
+    requested_labels = {s.lower() for s in labels(a.label)}
     for i, issue in issues.items():
         if a.action == "ready" and not status_matches(issue, issues, "ready"):
             continue
@@ -278,7 +393,7 @@ def inspect(posts, a):
             continue
         if a.priority is not None and a.priority != issue["priority"]:
             continue
-        if a.issue_type and a.issue_type.lower() != issue["issue_type"]:
+        if not selected(issue):
             continue
         if a.parent is not None and a.parent != issue.get("parent"):
             continue
@@ -287,7 +402,9 @@ def inspect(posts, a):
             and a.title_contains.lower() not in roots[i]["topic"].lower()
         ):
             continue
-        if not requested_labels.issubset(issue["labels"]):
+        if requested_labels and not requested_labels.issubset(
+            s.lower() for s in issue["labels"]
+        ):
             continue
         allowed.add(i)
     hits = []
@@ -303,18 +420,20 @@ def inspect(posts, a):
             hits.append((None, (i, None), {}))
     data = results(hits, "issues", a)
     data["issues"] = [
-        {**summary(i), "match_id": match} if match is not None else summary(i)
+        {**summary(issues, roots[i]), "match_id": match}
+        if match is not None
+        else summary(issues, roots[i])
         for i, match in data["issues"]
     ]
     data.update(
         limit=a.limit, offset=a.offset, has_more=data["next_offset"] is not None
     )
-    return data["issues"] if a.action == "ready" else data
+    return data
 
 
 def writing(a):
     return (
-        a.action in ("create", "update", "close", "reopen")
+        a.action in ("create", "update", "close", "reopen", "review")
         or a.action in ("dep", "comments")
         and a.operation != "list"
     )
@@ -350,7 +469,7 @@ def check_dependencies(issues):
 
 
 def dependency(issues, a, state):
-    require(issues, a.needs)
+    work_item(issues, a.needs)
     needs = set(state["needs"])
     if a.operation == "add":
         needs.add(a.needs)
@@ -361,38 +480,42 @@ def dependency(issues, a, state):
         check_dependencies({**issues, a.id: state})
 
 
+def reference(db, i, text):
+    if not db.execute("SELECT 1 FROM posts WHERE id=?", (i,)).fetchone():
+        raise ValueError(f"unknown reference #{i}")
+    return (text + "\n" if text else "") + f"See #{i}"
+
+
 def change(db, a):
     """Called under the same writer lock as the resulting post."""
     if getattr(a, "ref", None) is not None:
-        if not db.execute("SELECT 1 FROM posts WHERE id=?", (a.ref,)).fetchone():
-            raise ValueError(f"unknown reference #{a.ref}")
         attr = "description" if a.action == "create" else "reason"
-        text = getattr(a, attr)
-        setattr(a, attr, (text + "\n" if text else "") + f"See #{a.ref}")
+        setattr(a, attr, reference(db, a.ref, getattr(a, attr)))
     if a.action == "create":
-        state = {
-            "status": a.status or "open",
-            "priority": 2 if a.priority is None else a.priority,
-            "issue_type": (a.issue_type or "task").lower(),
-            "needs": [],
-            "labels": sorted(labels(a.labels)),
-        }
-        if a.parent is not None:
-            issues = current(db)
-            resolve_ids(issues, a)
-            require(issues, a.parent)
-            state["parent"] = a.parent
+        title = a.title or a.title_flag or ""
+        state = create(
+            db,
+            title,
+            issue_type=a.issue_type or "task",
+            status=a.status or "open",
+            priority=a.priority,
+            labels=a.labels,
+            parent=a.parent,
+            base=a.base,
+            head=a.head,
+            fixes=a.fixes,
+        )
         return (
-            a.title or a.title_flag or "",
+            title,
             None,
-            a.description or "Issue created.",
+            a.description
+            or ("Issue created." if is_work(state) else "Thread created."),
             state,
         )
 
     issues = current(db)
     resolve_ids(issues, a)
-    state = dict(require(issues, a.id))
-    state.pop("note", None)
+    state = dict(require(issues, a.id, a.scope))
     previous = dict(state)
     if a.action == "comments":
         if bool(a.message) == bool(a.text):
@@ -404,15 +527,23 @@ def change(db, a):
             "Depends on" if a.operation == "add" else "Removed dependency on"
         ) + f" #{a.needs}"
     elif a.action == "update":
+        body = "Updated."
+        if a.issue_type is not None and a.issue_type != state["issue_type"]:
+            if not is_work(state) or a.issue_type in SPECIAL:
+                raise ValueError("start a separate thread with --ref instead")
+            state["issue_type"] = a.issue_type
+            body = f"Changed type to {state['issue_type']}."
+        if a.head is not None:
+            if state["issue_type"] != "pr" or state["status"] != "open":
+                raise ValueError("only an open PR can change head")
+            pr = state["pr"]
+            state["pr"] = {**pr, **revision(pr["base"], a.head)}
+            body = "Updated head."
         for key in ("status", "priority"):
             if getattr(a, key) is not None:
                 state[key] = getattr(a, key)
-        if a.issue_type:
-            state["issue_type"] = a.issue_type.lower()
-        state["labels"] = sorted(
-            (set(state["labels"]) | labels(a.add_label)) - labels(a.remove_label)
-        )
-        body = "Issue updated."
+        if a.add_label or a.remove_label:
+            state["labels"] = edit_labels(state["labels"], a.add_label, a.remove_label)
         if a.needs is not None:
             dependency(issues, a, state)
             body = f"Depends on #{a.needs}"
@@ -423,19 +554,36 @@ def change(db, a):
             state["note"] = "append"
             body = "\n".join(a.append_notes)
     else:
+        if a.action == "reopen" and state["status"] != "closed":
+            raise ValueError("only closed threads can be reopened")
         state["status"] = "closed" if a.action == "close" else "open"
-        body = a.reason or (
-            "Issue closed." if a.action == "close" else "Issue reopened."
-        )
-        if a.action == "close":
-            state["close_reason"] = a.reason
-    if state["status"] != "closed":
-        state.pop("close_reason", None)
-    elif blocked(state, issues, direct=True):
+        body = "Updated."
+    reason = getattr(a, "reason", None)
+    transition = previous["status"] != state["status"]
+    if reason and not transition:
+        raise ValueError("a reason requires a status change")
+    if transition:
+        if state["status"] == "closed":
+            state["close_reason"] = reason or ""
+            if body == "Updated." and "note" not in state:
+                body = "Closed."
+        elif previous["status"] == "closed":
+            state.pop("close_reason", None)
+            if body == "Updated." and "note" not in state:
+                body = "Reopened."
+        body = reason or body
+    validate(state, retained_status=previous["status"])
+    closing = state["status"] == "closed" and transition
+    if closing and blocked(state, issues, direct=True):
         raise ValueError("cannot close an issue with unresolved blockers")
-    elif (
-        state.get("source_id")
-        and previous["status"] != "closed"
+    if state["status"] == "closed" and any(
+        issues[i]["status"] != "closed"
+        for i in set(state["needs"]) - set(previous["needs"])
+    ):
+        raise ValueError("cannot add an open blocker to a closed issue")
+    if (
+        closing
+        and state.get("source_id")
         and any(
             s.get("parent") == a.id and s["status"] != "closed" for s in issues.values()
         )

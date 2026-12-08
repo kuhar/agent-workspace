@@ -37,6 +37,7 @@ def prepare(args):
     files = (
         "board.py",
         "board_issues.py",
+        "board_model.py",
         "board_import.py",
         "board_search.py",
         "board_search.js",

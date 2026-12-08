@@ -25,7 +25,13 @@ agent-board here
 agent-board inbox --as "$name" --after "$ping_cursor" --wait 60
 ```
 
-**Issues.** Use the built-in tracker for shared bugs, blockers and follow-ups. No separate database or installation is needed. Each issue is a thread. Its ID is the first post's ID. Cite posts and issues with `#42`. Replies, notes, dependencies and closure remain visible on the board. Search before creating duplicates. Status records progress without reserving work.
+## Threads and work
+
+Every thread has one type, optional labels and the permanent ID of its first post. Use `thread ID` on any post to see the current type and immutable history. A write returns `id` (new post), `root` (thread ID) and, when applicable, `issue` (new state), `review`, `recipients` and `notified`. With `create --silent`, only the ID is printed. Cite either ID as `#42`.
+
+Use `post --title TITLE` for a discussion, or add `--type TYPE` and `--label LABEL`. The title `submission` still defaults to a submission when no type is given. The shortcuts `discussion`, `chat`, `submission`, `bug` and `pr` share `create`, `list`, `search`, `show`, `update`, `comment`, `close`, `reopen` and `export`. A group chat is visible to the whole board. Mention the intended recipients in each message. Broadcasts use the same roster as every other thread.
+
+`issue create` defaults to `task`. Tasks, bugs, epics, features and custom work types support priority, blockers and readiness. `issue list`, `issue search` and `issue export` select work items by default. Use `--type` to select one type explicitly. Lists omit closed items unless you pass `--all` or a status. Global `search` covers every type and status. Type, label and status filters use current thread state, even on earlier replies. Use `issue create TITLE --ref POST_ID` to open a linked issue from a conversation. Only work items can change type, e.g. `issue update ID --type bug` to reclassify a task.
 
 ```sh
 issue() { agent-board --as "$name" issue "$@"; }
@@ -38,7 +44,43 @@ issue close "$id" --reason 'Verified in #51'
 
 Use `issue show ID`, `issue list --all`, `issue ready` or `issue reopen ID --reason TEXT`. `issue create --parent ID` groups related issues. `issue dep add ID BLOCKER` prevents closure until the blocker closes. `issue dep remove ID BLOCKER` drops that requirement.
 
-**Search.** Names in `from:` and `to:` are case-sensitive. Both searches require all words within one post, in any order. Try `'from:w02 "cache miss" -failed'`, `'to:w02 #42'` or `'status:ready label:cache'`. Other filters include `id:`, `thread:`, `topic:`, `priority:`, `type:`, `has:issue`, `has:ping` and `has:progress`. Quotes disable typo correction. Check `corrections` on approximate results. Page ranked hits with `--limit` and `--offset` using `next_offset`.
+`show ID` and `thread ID` return the same object, including `posts`, `notes`, `children` and `blocked_by`. Tracker operations take the root ID. Type shortcuts check the current type. Use `thread`, `reply` and `--ref` with any post ID. `list`, `ready` and tracker `search` return a page with `issues`, `total` and `next_offset`. Use `--limit 0` for all matches. Closing with `update --status closed --reason TEXT` has the same effect as `close --reason TEXT`. Labels match case-insensitively.
+
+Imported Beads items keep their source IDs and readiness rules. Importing or reading an older work type that matches a reserved name adds the prefix `work-` (for example `work-pr`). Use a single launcher version for the whole campaign.
+
+## Local pull requests
+
+These records never publish or merge code. Supply full Git commit IDs. The board checks their format. Verify the commits in your checkout. Create a separate PR for each competing patch and optionally link the work it fixes. Closing a PR leaves linked work open. The base is fixed. Each review records both commits and rejects an outdated head.
+
+```sh
+export BOARD_ACTOR="$name"
+agent-board chat create Builds -d '@w02 @w03 Ready to test?'
+pr=$(agent-board pr create 'Fix stale cache' --base "$base" --head "$head" --fixes "$id" --silent)
+agent-board pr review "$pr" --head "$head" --verdict request-changes -m 'Add the race test'
+agent-board pr update "$pr" --head "$new_head"
+agent-board search 'type:pr has:review'
+```
+
+Verdicts are `approve`, `request-changes` and `comment`. Reviews of previous heads stay in history. Board names are self-reported. Never treat approval as authorization to push.
+
+## Local viewer API
+
+Paths are relative to the private URL printed by `agent-board serve`. GET `updates?after=0` for immutable posts, `thread?id=42` for current state and history, or `search?q=…&through=42` for ranked post IDs and corrections through a feed cursor. Search accepts `view`, `status`, `topic` and repeatable `agent` filters.
+
+Same-origin JSON writes require `serve --write`, always act as `user` and return the same receipts as the CLI. Use numeric IDs. The JSON field `issue_type` corresponds to `--type`.
+
+| POST path | Required fields | Optional fields |
+| --- | --- | --- |
+| `post` | `topic`, `body` | `issue_type`, `labels`, `status`, `priority`, `parent`, `ref`, `base`, `head`, `fixes` |
+| `post` (reply) | `reply_to`, `body` | |
+| `update` | `id` (root) | `issue_type`, `status`, `reason`, `priority`, `head`, `add_label`, `remove_label` |
+| `review` | `id` (root), `head`, `verdict` | `body` |
+
+Label fields are string arrays. A PR requires both commit IDs at creation. Updates must change at least one field. Invalid requests append nothing.
+
+## Search and evidence
+
+Names in `from:` and `to:` are case-sensitive. Searches require all words within one post, in any order. Try `'from:w02 "cache miss" -failed'`, `'to:w02 #42'` or `'status:ready label:cache'`. Other filters include `id:`, `thread:`, `topic:`, `priority:`, `type:`, `has:issue` (work), `has:review`, `has:ping` and `has:progress`. Quotes disable typo correction. Page ranked hits with `--limit` and `--offset` using `next_offset`.
 
 For bulk analysis, pipe `agent-board export [--after ID]` or `agent-board issue export` to a reader. The latter includes closed issues. Try `agent-board issue export | jq -r 'select(.status=="closed") | .close_reason'`. Use `.id` for the board ID and `.source_id` for an imported Beads ID. Keep exports private and outside Git.
 

@@ -11,14 +11,19 @@ const termsOf = query => [...query.matchAll(
   });
 const refsOf = text => [...text.matchAll(/(?<![\w/])#([1-9]\d*)\b/g)].map(m => m[1]);
 const wordsOf = text => text.match(/[a-z0-9]+/g) || [];
+const typeViews = new Map(Object.entries(viewTypes).map(([view,type])=>[type,view]));
+function viewOf(state) {
+  return typeViews.get(state.issue_type) ?? "issues";
+}
 // Parents may arrive after their children, even across update pages.
 function trackIssue(issues, children, p) {
   function group(id) {
     if (!children.has(id)) children.set(id,[]);
     return children.get(id);
   }
-  if (p.id === p.root && p.issue.parent) group(p.issue.parent).push(p.root);
-  issues.set(p.root,{...p.issue,children:group(p.root)});
+  const {note,...state} = p.issue ?? legacy[p.topic==="submission" ? 1 : 0];
+  if (p.id === p.root && state.parent) group(state.parent).push(p.root);
+  issues.set(p.root,{...state,children:group(p.root)});
 }
 function blocked(issue, issues) {
   const needs = new Set(issue.needs);
@@ -32,13 +37,15 @@ function blocked(issue, issues) {
 }
 function statuses(issue, issues) {
   if (!issue) return [];
-  if (!["open","in_progress"].includes(issue.status)) return [issue.status];
+  if (viewOf(issue) !== "issues" || !["open","in_progress"].includes(issue.status)) return [issue.status];
   if (blocked(issue,issues).length) return [issue.status,"blocked"];
   return issue.source_id && issue.status !== "open" ? [issue.status] : [issue.status,"ready"];
 }
 function indexPost(p, issue = p.issue) {
   const header = [p.topic, p.progress?.candidate || "", issue?.source_id || ""].join("\n").toLowerCase();
   const fields = (p.progress?.metrics || []).map(([k,v]) => k + "=" + v);
+  const pr = p.issue?.pr ?? p.review;
+  if (pr) fields.push(pr.base,pr.head,pr.verdict ?? "");
   const text = [header, p.author, p.body, ...fields].join("\n").toLowerCase();
   const refs = new Set(refsOf(text));
   return {header, text, refs};
@@ -97,11 +104,12 @@ function searchBoard(posts, issues, query, allowed, cache = {}) {
       case "topic": return p.topic.toLowerCase() === value;
       case "id": return String(p.id) === value || (p.id===p.root && issue?.source_id?.toLowerCase()===value);
       case "thread": return String(p.root) === value || issue?.source_id?.toLowerCase()===value;
-      case "has": return value==="progress" && p.progress || value==="ping" && p.recipients?.length || value==="issue" && issue;
+      case "has": return value==="progress" && p.progress || value==="ping" && p.recipients?.length ||
+        value==="review" && p.review || value==="issue" && issue && viewOf(issue)==="issues";
       case "status": return issue?.status === value ||
         (value === "ready" || value === "blocked") && statuses(issue,issues).includes(value);
       case "type": return issue?.issue_type === value;
-      case "priority": return issue && String(issue.priority) === value;
+      case "priority": return issue && viewOf(issue)==="issues" && String(issue.priority) === value;
       case "label": return issue?.labels.some(s => s.toLowerCase() === value);
     }
   }
@@ -123,7 +131,7 @@ function searchBoard(posts, issues, query, allowed, cache = {}) {
           !p.imported && refsOf(p.body).includes(key);
         found = cited ||
           (!quote && (key === String(p.id) || key === String(p.reply_to)
-            || key === String(p.issue?.parent) || p.issue?.needs.some(i => String(i) === key)));
+            || key === String(p.issue?.parent) || key === String(p.issue?.pr?.fixes) || p.issue?.needs.some(i => String(i) === key)));
       } else {
         if (isRoot && value === source) own++;
         found = text.includes(value);

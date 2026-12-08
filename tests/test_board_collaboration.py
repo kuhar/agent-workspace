@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -42,7 +43,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(subprocess.check_output([*self.cli, "export"]), b"")
         self.issue("create", "Bug")
         self.issue("close", "1", "--reason", "Fixed\nVerified ✓")
-        self.assertEqual(self.call("issue", "export"), self.issue("show", 1)[0])
+        self.assertEqual(self.call("issue", "export"), self.issue("show", 1))
         db = sqlite3.connect(self.run_dir / "board.sqlite3")
         self.addCleanup(db.close)
         with db:
@@ -94,11 +95,13 @@ class CollaborationTests(unittest.TestCase):
             board("wait", "--to", "w01", "--timeout", 0)["posts"][0]["id"], 2
         )
         bug = board("bug", "create", "--title", "Bug", "--priority", "high", "--ref", 1)
-        self.assertEqual((bug["issue_type"], bug["priority"]), ("bug", 1))
+        self.assertEqual(
+            (bug["issue"]["issue_type"], bug["issue"]["priority"]), ("bug", 1)
+        )
         board("issue", "update", bug["id"], "--status", "in-progress")
         board("bug", "resolve", bug["id"], "--reason", "Fixed", "--ref", 2)
         self.assertEqual(
-            board("issue", "show", bug["id"], "--history")[0]["close_reason"],
+            board("issue", "show", bug["id"], "--history")["close_reason"],
             "Fixed\nSee #2",
         )
         report = board("report", "tiles", "--time-ms", 10, "--size-bytes", 400)
@@ -132,21 +135,23 @@ class CollaborationTests(unittest.TestCase):
         """)
         self.issue("import", src)
         added = self.issue("create", "Another check", "--parent", "a-parent")["id"]
-        self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-blocker"])
-        child = self.issue("show", "a-child")[0]
         self.assertEqual(
-            self.issue("show", added)[0]["blocked_by"], child["blocked_by"]
+            [s["source_id"] for s in self.issue("ready")["issues"]], ["a-blocker"]
         )
-        self.assertEqual(
-            child["blocked_by"], [self.issue("show", "a-blocker")[0]["id"]]
-        )
+        child = self.issue("show", "a-child")
+        self.assertEqual(self.issue("show", added)["blocked_by"], child["blocked_by"])
+        self.assertEqual(child["blocked_by"], [self.issue("show", "a-blocker")["id"]])
         self.issue("close", "a-blocker")
-        self.assertFalse(self.issue("show", added)[0]["blocked_by"])
+        self.assertFalse(self.issue("show", added)["blocked_by"])
         self.issue("close", added)
-        self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-child"])
+        self.assertEqual(
+            [s["source_id"] for s in self.issue("ready")["issues"]], ["a-child"]
+        )
         self.issue("close", "a-child")
-        self.assertEqual([s["source_id"] for s in self.issue("ready")], ["a-parent"])
-        self.assertEqual(self.issue("show", "a-current")[0]["status"], "in_progress")
+        self.assertEqual(
+            [s["source_id"] for s in self.issue("ready")["issues"]], ["a-parent"]
+        )
+        self.assertEqual(self.issue("show", "a-current")["status"], "in_progress")
         self.issue("comment", "a-child", "queued")
         self.assertFalse(self.issue("search", "#1")["issues"])
         self.assertEqual(self.issue("search", '"#1"')["issues"][0]["id"], child["id"])
@@ -228,12 +233,12 @@ class CollaborationTests(unittest.TestCase):
         stats = self.issue("import", "--beads", src)
         self.assertEqual(stats, {"issues": 3, "comments": 1, "external_links": 0})
         self.assertEqual(files, {p: p.read_bytes() for p in files})
-        child = self.issue("show", "a-b")[0]
+        child = self.issue("show", "a-b")
         self.assertEqual(child["id"], 2)
         self.assertEqual(child["parent"], 4)
         self.assertEqual(child["blocked_by"], [5])
         self.assertEqual(child["needs"], [5])
-        self.assertEqual(self.issue("show", 4)[0]["needs"], [5])
+        self.assertEqual(self.issue("show", 4)["needs"], [5])
         self.assertEqual(child["description"], "@everyone see #1")
         self.assertEqual(
             self.issue("search", "label:cache id:a-b")["issues"][0]["id"], 2
@@ -244,17 +249,17 @@ class CollaborationTests(unittest.TestCase):
         exported = subprocess.check_output([*self.cli, "issue", "export"]).splitlines()
         self.assertEqual(
             [json.loads(line) for line in exported],
-            [child, self.issue("show", "a-p")[0], self.issue("show", "a-g")[0]],
+            [child, self.issue("show", "a-p"), self.issue("show", "a-g")],
         )
         with self.assertRaises(subprocess.CalledProcessError):
             self.issue("close", "a-b")
         self.issue("close", 5)
-        self.assertEqual(self.issue("show", 4)[0]["blocked_by"], [2])
+        self.assertEqual(self.issue("show", 4)["blocked_by"], [2])
         with self.assertRaises(subprocess.CalledProcessError):
             self.issue("close", 4)
         self.issue("update", "a-b", "--append-notes", "Again")
-        self.assertEqual(self.issue("show", 2)[0]["notes"], "Check\nAgain")
-        self.assertEqual(self.issue("ready")[0]["source_id"], "a-b")
+        self.assertEqual(self.issue("show", 2)["notes"], "Check\nAgain")
+        self.assertEqual(self.issue("ready")["issues"][0]["source_id"], "a-b")
         db.execute(
             "INSERT INTO issues VALUES('a-new','Test','','2020-01-01','bug',2,'open',NULL)"
         )
@@ -311,10 +316,13 @@ class CollaborationTests(unittest.TestCase):
             " > @w01\n```sh\necho @all\n```\n~~~\n@w03\n~~~\n"
             r"\@everyone /@w03 @scope/lib @here.example"
         )
-        self.assertEqual(self.send(silent), {"id": 1})
+        first = self.send(silent)
+        self.assertEqual((first["id"], first["root"]), (1, 1))
+        self.assertNotIn("recipients", first)
         sent = self.send("Review #1, @here… and (@w03). @w02", "--reply-to", 1)
         self.assertEqual(
-            sent, {"id": 2, "recipients": ["w01", "w03"], "notified": ["w01"]}
+            sent,
+            {"id": 2, "root": 1, "recipients": ["w01", "w03"], "notified": ["w01"]},
         )
         reply = json.loads(one.communicate(timeout=4)[0])
         self.assertEqual(reply["next_cursor"], 2)
@@ -348,7 +356,7 @@ class CollaborationTests(unittest.TestCase):
             self.issue("list", "--parent", one, "--title-contains", "ca")["total"], 1
         )
         self.assertEqual(self.issue("list", "-s", "blocked")["issues"][0]["id"], one)
-        self.assertEqual(self.issue("ready")[0]["id"], two)
+        self.assertEqual(self.issue("ready")["issues"][0]["id"], two)
         for args in (
             ("dep", "add", two, one),
             ("close", one),
@@ -374,14 +382,14 @@ class CollaborationTests(unittest.TestCase):
 
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(edit, range(1, 4)))
-        (state,) = self.issue("show", two)
+        state = self.issue("show", two)
         self.assertEqual(state["status"], "in_progress")
         self.assertEqual(state["labels"], ["1", "2", "3"])
         self.assertCountEqual(state["notes"].splitlines(), ["original", "1", "2", "3"])
-        self.assertEqual(self.issue("show", one)[0]["children"], [two])
+        self.assertEqual(self.issue("show", one)["children"], [two])
         comment = self.issue("comments", "add", two, "Check cache scoreboard #1, @w02.")
         self.issue("close", two, "-r", "See #" + str(comment["id"]))
-        self.assertEqual(self.issue("ready")[0]["id"], one)
+        self.assertEqual(self.issue("ready")["issues"][0]["id"], one)
         self.assertEqual(self.issue("list", "--all")["total"], 2)
         self.assertEqual(self.issue("list")["total"], 1)
         query = "label:3 status:closed to:w02 scorebaord"
@@ -394,6 +402,169 @@ class CollaborationTests(unittest.TestCase):
         self.issue("dep", "remove", one, two)
         self.issue("close", one, "--reason", "Verified independently")
         self.assertEqual(self.issue("list", "-s", "blocked")["total"], 0)
+
+    def test_types_and_links(self):
+        first = self.send(
+            "Ping @w01", "--topic", "submission", "--type", "chat", "-l", "cache"
+        )
+        root = first["id"]
+        self.assertEqual(first["issue"]["issue_type"], "chat")
+        self.call("--as", "w01", "reply", root, "Repro", "--progress", "base", "bugs=2")
+        before = self.call("thread", 2)
+        self.assertEqual(self.call("chat", "show", root), before)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("chat", "show", 2)
+        self.assertEqual(self.issue("ready")["issues"], [])
+        self.assertEqual(self.issue("list", "--all")["total"], 0)
+        self.assertEqual(
+            self.call("chat", "search", "Repro")["issues"][0]["match_id"], 2
+        )
+        self.assertEqual(self.call("submission", "list")["total"], 0)
+        new = self.issue("create", "Track it", "--ref", 2)
+        self.assertEqual((new["id"], new["root"]), (3, 3))
+        change = self.issue("update", 3, "-t", "bug", "-p", 1)
+        self.assertEqual((change["id"], change["root"]), (4, 3))
+        self.assertEqual(self.call("thread", 2), before)
+        self.assertEqual(self.issue("ready")["issues"][0]["id"], 3)
+        self.assertEqual(self.call("chat", "list", "--all")["total"], 1)
+        self.assertEqual(
+            self.call("search", "type:chat has:progress label:cache")["posts"][0]["id"],
+            2,
+        )
+        self.assertEqual(self.call("search", "type:bug #2")["posts"][0]["id"], 3)
+        self.assertEqual(len(self.call("--as", "w01", "inbox")["posts"]), 1)
+        for args in (
+            ("issue", "update", root, "--type", "bug"),
+            ("chat", "close", 3),
+            ("chat", "create", "A", "--type", "bug"),
+            ("post", "--reply-to", root, "--type", "bug", "oops"),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.call("--as", "w01", *args)
+        self.assertEqual(self.call("feed")["next_cursor"], 4)
+
+    def test_status_changes_and_shared_detail(self):
+        one = self.issue("create", "A", "-l", "Cache,cache", "--silent")
+        two = self.issue("create", "B", "--silent")
+        first = self.issue("ready", "--limit", 1)
+        self.assertEqual((first["total"], first["next_offset"]), (2, 1))
+        self.issue("dep", "add", one, two)
+        self.issue("close", two)
+        self.issue("update", one, "-s", "closed", "--reason", "Fixed")
+        self.issue("reopen", two)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("reopen", two)
+        self.issue("update", one, "--remove-label", "cache", "--notes", "Checked")
+        state = self.issue("show", one)
+        self.assertEqual(
+            (state["close_reason"], state["labels"], state["notes"]),
+            ("Fixed", [], "Checked"),
+        )
+        self.assertEqual(state["blocked_by"], [two])
+        self.assertNotIn("note", state)
+        self.assertEqual(self.call("thread", state["posts"][-1]["id"]), state)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("close", one)
+        self.issue("update", one, "-s", "open")
+        self.assertNotIn("close_reason", self.issue("show", one))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.issue("update", one, "-s", "closed")
+
+    def test_reserved_work_types_on_import(self):
+        src = self.run_dir.parent / "beads.db"
+        with closing(sqlite3.connect(src)) as db, db:
+            db.executescript("""
+                CREATE TABLE issues(id,title,status,created_at,issue_type,priority);
+                INSERT INTO issues VALUES ('bd-1','Backport','open','2024-01-02','PR',2);
+                CREATE TABLE labels(issue_id,label);
+                INSERT INTO labels VALUES ('bd-1','Cache'), ('bd-1','cache');
+            """)
+        self.issue("import", src)
+        self.call(
+            "--as",
+            "w02",
+            "pr",
+            "create",
+            "Patch",
+            "--head",
+            "b" * 40,
+            "--base",
+            "a" * 40,
+            "--fixes",
+            "bd-1",
+        )
+        item = self.issue("list")["issues"][0]
+        self.assertEqual((item["issue_type"], len(item["labels"])), ("work-pr", 1))
+        self.assertEqual(self.call("pr", "list")["total"], 1)
+        self.assertEqual(self.call("search", "type:work-pr")["posts"][0]["id"], 1)
+        self.issue("close", 1)
+
+    def test_pr_review_and_link(self):
+        def pr(*args):
+            return self.call("--as", "w02", "pr", *args)
+
+        base, head, updated = ("a" * 40, "b" * 40, "c" * 40)
+        issue = self.issue("create", "Fix", "--silent")
+        a, b = [
+            pr(
+                "create",
+                "Patch",
+                "--base",
+                base,
+                "--head",
+                h,
+                "--fixes",
+                issue,
+                "--silent",
+            )
+            for h in (head, updated)
+        ]
+        first = pr(
+            "review", a, "--head", head, "--verdict", "approve", "-m", "Tests pass @w01"
+        )
+        self.assertEqual(
+            first["review"], {"base": base, "head": head, "verdict": "approve"}
+        )
+        self.assertEqual(first["recipients"], ["w01"])
+        changed = pr("update", a, "--head", updated)
+        self.assertEqual(
+            changed["issue"]["pr"], {"base": base, "head": updated, "fixes": issue}
+        )
+        for args in (
+            ("pr", "review", a, "--head", head, "--verdict", "approve"),
+            ("pr", "create", "bad", "--base", base, "--head", head[:8]),
+            ("issue", "update", issue, "-t", "chat"),
+            ("issue", "update", a, "-t", "bug"),
+            ("issue", "dep", "add", issue, b),
+            ("issue", "create", "bad", "-t", "pr"),
+            ("pr", "create", "bad", "--base", base, "--head", head, "--fixes", b),
+        ):
+            with (
+                self.subTest(args=args),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                self.call("--as", "w01", *args)
+        self.assertEqual(self.call("feed")["next_cursor"], changed["id"])
+        self.assertEqual(
+            pr("search", f"has:review {head}")["issues"][0]["match_id"], first["id"]
+        )
+        self.assertEqual(pr("search", f"#{issue}")["total"], 2)
+        pr("close", a)
+        self.assertEqual([s["id"] for s in self.issue("ready")["issues"]], [issue])
+        self.assertEqual([s["id"] for s in pr("list")["issues"]], [b])
+
+    def test_legacy_roots_keep_history(self):
+        self.call("feed")
+        with closing(sqlite3.connect(self.run_dir / "board.sqlite3")) as db, db:
+            db.execute(
+                "INSERT INTO posts(author,topic,body,root) VALUES ('w01','submission','A',1),('w01','chat','B',2)"
+            )
+        rows = self.call("feed")["posts"]
+        self.assertEqual(self.call("submission", "list")["issues"][0]["id"], 1)
+        self.assertEqual(self.call("discussion", "list")["issues"][0]["id"], 2)
+        self.issue("create", "Tracked", "--type", "bug", "--ref", 2)
+        self.assertEqual(self.call("feed")["posts"][:2], rows)
+        self.assertEqual(len(self.call("search", "type:bug #2")["posts"]), 1)
 
     def test_search(self):
         self.send("vector scoreboard")
@@ -438,7 +609,9 @@ class CollaborationTests(unittest.TestCase):
             "has:progress candidate-a rows=42": [6],
             "rate=0.000001 tiny=1e-7": [6],
             "to:w01 status:ready": [6],
-            "status:open vector scoreboard": [],
+            "status:open vector scoreboard": [1, 4, 3, 2],
+            "has:issue status:open vector scoreboard": [],
+            "type:discussion vector scoreboard": [1, 4, 3, 2],
         }
         for query, ids in cases.items():
             with self.subTest(query=query):
@@ -458,12 +631,20 @@ class CollaborationTests(unittest.TestCase):
         self.assertIsNone(page["next_offset"])
         # Test the identical fixtures against the HTML export's JS when available.
         if shutil.which("node"):
-            engine = (SCRIPTS / "board_search.js").read_text()
+            engine = subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    "import serve_board; print(serve_board.search_script())",
+                ],
+                cwd=SCRIPTS,
+                text=True,
+            )
             engine += """
                 const {posts,queries} = JSON.parse(require('fs').readFileSync(0));
                 const issues = new Map(), children = new Map();
                 for (const p of posts) {
-                  if (p.issue) trackIssue(issues,children,p);
+                  if (p.issue || p.root===p.id) trackIssue(issues,children,p);
                   p.index=indexPost(p,issues.get(p.root));
                 }
                 console.log(JSON.stringify(queries.map(q =>
@@ -490,9 +671,9 @@ class CollaborationTests(unittest.TestCase):
         origin = "http://" + urlsplit(url).netloc
         http = build_opener(ProxyHandler({}))
 
-        def web(data, source=origin, content="application/json"):
+        def web(data, source=origin, content="application/json", endpoint="post"):
             req = Request(
-                url + "post",
+                url + endpoint,
                 json.dumps(data).encode(),
                 {"Origin": source, "Content-Type": content},
             )
@@ -536,3 +717,51 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(
             json.loads(listener.communicate(timeout=4)[0])["posts"][0]["id"], sent["id"]
         )
+        base, head = "a" * 64, "b" * 64
+        proposal = web(
+            {
+                "topic": "Fast",
+                "body": "Compare",
+                "issue_type": "pr",
+                "base": base,
+                "head": head,
+                "fixes": 2,
+            }
+        )
+        i = proposal["root"]
+        vote = web({"id": i, "head": head, "verdict": "approve"}, endpoint="review")
+        self.assertEqual(vote["root"], i)
+        with http.open(url + "thread?id=" + str(vote["id"]), timeout=5) as resp:
+            self.assertEqual(json.load(resp), self.call("thread", i))
+        self.assertEqual(
+            hits(q="has:review " + head, through=vote["id"], view="prs"),
+            [[vote["id"], {}]],
+        )
+        changed = web(
+            {"id": 2, "issue_type": "bug", "add_label": ["runtime"]}, endpoint="update"
+        )
+        self.assertEqual(changed["root"], 2)
+        query = "id:2 type:bug label:runtime"
+        self.assertEqual(hits(q=query, through=changed["id"], view="issues"), [[2, {}]])
+        self.assertEqual(hits(q=query, through=changed["id"] - 1, view="issues"), [])
+        for endpoint, payload in [
+            ("update", {"id": 1, "author": "w01", "status": "closed"}),
+            ("update", {"id": 1, "description_file": "/etc/passwd"}),
+            ("post", {"reply_to": 1, "body": "x", "issue_type": "bug"}),
+            ("post", {"topic": "x", "body": "y", "labels": [1]}),
+            ("review", {"id": i, "head": base, "verdict": "approve"}),
+            ("review", {"id": True, "head": head, "verdict": "approve"}),
+        ]:
+            with self.assertRaises(HTTPError) as error:
+                web(payload, endpoint=endpoint)
+            self.assertEqual(error.exception.code, 400)
+            error.exception.close()
+        self.assertEqual(self.call("feed")["next_cursor"], changed["id"])
+        self.assertEqual(
+            web({"id": 2, "status": "closed", "reason": "Verified"}, endpoint="update")[
+                "issue"
+            ]["close_reason"],
+            "Verified",
+        )
+        with http.open(url + "thread?id=3", timeout=5) as resp:
+            self.assertEqual(json.load(resp), self.issue("show", 2))

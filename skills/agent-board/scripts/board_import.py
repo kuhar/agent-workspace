@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from board_issues import check_dependencies
+from board_model import edit_labels, validate, work_type
 
 
 def stamp(raw):
@@ -87,7 +88,7 @@ def records(data):
         state = {
             "source_id": key,
             "priority": int(row["priority"]),
-            "issue_type": row["issue_type"],
+            "issue_type": work_type(row["issue_type"]),
             "status": row["status"],
             "labels": [],
             "needs": [],
@@ -115,8 +116,10 @@ def records(data):
         ):
             if row.get(k):
                 parts.append(title + "\n" + row[k])
-        if row.get("close_reason"):
-            state["close_reason"] = row["close_reason"]
+        if state["status"] == "closed":
+            state["close_reason"] = row.get("close_reason") or ""
+        # Preserve source statuses such as blocked without marking them ready.
+        validate(state, retained_status=row["status"])
         for field in ("notes", "closed_at", "assignee"):
             if row.get(field):
                 extra[field] = row[field]
@@ -201,7 +204,7 @@ def import_db(db, run, source):
         for item in items:
             state = item["state"]
             i = ids[state["source_id"]]
-            state["labels"] = sorted(set(state["labels"]))
+            state["labels"] = edit_labels([], state["labels"])
             state["needs"] = sorted({ids[k] for k in state["needs"]})
             if "parent" in state:
                 state["parent"] = ids[state["parent"]]

@@ -71,7 +71,11 @@ def workspace_board(cwd):
 
 
 def initialize(workspace, name):
-    if (HERE / "window.json").is_file() or swarm_at(Path.cwd()):
+    if (
+        HERE.name.startswith("local-swarm.")
+        or (HERE / "window.json").is_file()
+        or swarm_at(Path.cwd())
+    ):
         raise ValueError("use the swarm board inside a run")
     if workspace is None:
         if board := workspace_board(Path.cwd()):
@@ -100,6 +104,8 @@ def initialize(workspace, name):
 
 def run_path():
     # Run copies stay pinned. The installed launcher only discovers data.
+    if HERE.name.startswith("local-swarm.") and not (HERE / "window.json").is_file():
+        raise ValueError(f"incomplete swarm board: {HERE}")
     if Path(sys.argv[0]).name != "board" and HERE.name != "scripts":
         return HERE
     found = swarm_at(Path.cwd())
@@ -108,8 +114,6 @@ def run_path():
             raise ValueError("board on PATH belongs to another swarm")
         return private(HERE)
     if found:
-        if not (found / "board.py").is_file():
-            raise ValueError("incomplete swarm board")
         return found
     if board := workspace_board(Path.cwd()):
         return board

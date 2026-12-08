@@ -26,7 +26,7 @@ class InvocationTests(unittest.TestCase):
 
 class SwarmTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="swarm test ")
+        tmp = tempfile.TemporaryDirectory(prefix="swarm test ", dir="/tmp")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.lock = self.root / "suite.lock"
@@ -94,9 +94,13 @@ class SwarmTests(unittest.TestCase):
             self.assertEqual(
                 [(p["author"], p["body"]) for p in rows], [("w01", run.name)]
             )
-        for bin_dir, cwd in [(first / "bin", second), (self.root, self.root)]:
-            with self.assertRaises(subprocess.CalledProcessError):
-                board(bin_dir, cwd, "read")
+        with self.assertRaises(subprocess.CalledProcessError):
+            board(first / "bin", second, "read")
+        # Isolate discovery even if a tracker exists above the fixture.
+        board(self.root, self.root, "init", self.root)
+        self.assertEqual(
+            board(self.root, self.root, "where")["run"], str(self.root / ".agent-board")
+        )
 
     def test_barrier_lock_and_close(self):
         self.prepare(2, 60, "--arrival-timeout", "10")

@@ -18,7 +18,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/local-swarm/scripts"
 
 class BoardViewerTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="board ?# ")
+        tmp = tempfile.TemporaryDirectory(prefix="board ?# ", dir="/tmp")
         self.addCleanup(tmp.cleanup)
         self.run_dir = Path(
             subprocess.check_output(

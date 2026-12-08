@@ -108,6 +108,14 @@ class WorkspaceTests(unittest.TestCase):
             self.call("issue", "show", str(campaign), cwd=worker)[0]["title"],
             "Campaign",
         )
+        (run / "window.json").unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            subprocess.run(
+                [run / "bin/board", "issue", "close", "1"],
+                cwd=self.repo,
+                check=True,
+                capture_output=True,
+            )
         self.assertEqual([p["topic"] for p in self.call("feed")["posts"]], ["Durable"])
 
     def test_refuses_untrusted_or_incomplete_board(self):

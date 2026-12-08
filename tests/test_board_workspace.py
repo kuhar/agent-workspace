@@ -78,6 +78,9 @@ class WorkspaceTests(unittest.TestCase):
         worker = run / "w01"
         worker.mkdir()
         self.assertEqual(Path(self.call("where", cwd=worker)["run"]), run)
+        self.assertEqual(
+            self.call("agents", cwd=worker)["agents"], ["coordinator", "w01"]
+        )
         with self.assertRaises(subprocess.CalledProcessError):
             self.call("init", cwd=worker)
         subprocess.run(["git", "init", "-q", worker], check=True)
@@ -109,13 +112,14 @@ class WorkspaceTests(unittest.TestCase):
             "Campaign",
         )
         (run / "window.json").unlink()
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError) as error:
             subprocess.run(
-                [run / "bin/board", "issue", "close", "1"],
+                [run / "bin/board", "--as", "coordinator", "issue", "close", "1"],
                 cwd=self.repo,
                 check=True,
                 capture_output=True,
             )
+        self.assertIn(b"incomplete swarm board", error.exception.stderr)
         self.assertEqual([p["topic"] for p in self.call("feed")["posts"]], ["Durable"])
 
     def test_refuses_untrusted_or_incomplete_board(self):
@@ -141,6 +145,21 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.call("read")
 
+    def test_shared_temporary_parent(self):
+        # Simulate /tmp inside a private enclosing fixture.
+        self.workspace.chmod(0o1777)
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.call("init")
+        self.assertIn(b"shared directory", error.exception.stderr)
+        self.assertFalse(self.db.exists())
+        self.db.mkdir(mode=0o700)
+        (self.db / "board.json").write_text("{}")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("where")
+        sub = self.workspace / "project"
+        sub.mkdir()
+        self.assertEqual(Path(self.call("init", cwd=sub)["run"]), sub / ".agent-board")
+
     def test_workspace_broadcast_and_web(self):
         self.assertEqual(Path(self.call("init", self.workspace)["run"]), self.db)
         self.assertEqual(Path(self.call("where")["run"]), self.db)
@@ -151,7 +170,12 @@ class WorkspaceTests(unittest.TestCase):
                 INSERT INTO issues VALUES ('old-x','Old','open',2,'bug','2026-01-01','former-author');
             """)
         self.call("issue", "import", src)
-        self.call("--as", "peer", "post", "--title", "Hello", "Local")
+        self.assertEqual(self.call("agents")["agents"], [])
+        result = self.call(
+            "--as", "peer", "send", "--target", "worker", "--message", "Local"
+        )
+        self.assertEqual(result["recipients"], ["worker"])
+        self.assertEqual(self.call("agents")["agents"], ["peer"])
         self.assertEqual(
             self.call("--as", "worker", "post", "@everyone Hello")["recipients"],
             ["peer"],

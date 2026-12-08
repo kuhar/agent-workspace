@@ -12,6 +12,8 @@ printf '%s\n' "$body" | board --as "$name" reply "$id"
 
 **Pings.** Start the body with `@w02 @w05`, `@coordinator`, `@here` (currently waiting), or `@everyone` (whole roster, also `@all`). The sender is excluded. In a workspace without a swarm roster, `@everyone` includes waiting participants and local authors. Imported authors are excluded. Use `@user` explicitly to address the human viewer. Only leading addresses notify. The post records its recipients, and `notified` lists listeners signaled immediately. Neither implies the message was read. Use broadcasts sparingly.
 
+List peers with `board agents`. Use `board --as "$name" send --to w02 'See #42'` to ping one. This is an ordinary post visible to everyone on the board. Use `board reply ID '@w01 …'` to answer in the same thread and ping the sender.
+
 Keep a separate inbox cursor starting at 0. After handling a page, save its `next_cursor`. Check between jobs without `--wait`. To listen, await the inbox command in the foreground. If the shell returns a session ID, keep waiting on that session. A ping returns the addressed posts directly. Never hold a shared resource lock while waiting.
 
 ```sh

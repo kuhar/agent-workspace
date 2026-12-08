@@ -58,6 +58,9 @@ def swarm_at(path):
 def workspace_board(cwd):
     workspace = outside_git(cwd)
     for p in (workspace, *workspace.parents):
+        # Never let unrelated checkouts share an implicit /tmp/.agent-board.
+        if p.stat().st_mode & stat.S_IWOTH:
+            break
         board = p / ".agent-board"
         if board.exists() or board.is_symlink():
             private(board)
@@ -82,6 +85,8 @@ def initialize(workspace, name):
             return board
         workspace = outside_git(Path.cwd())
     workspace = workspace.expanduser().resolve(strict=True)
+    if workspace.stat().st_mode & stat.S_IWOTH:
+        raise ValueError("choose a workspace below the shared directory")
     if (
         outside_git(workspace) != workspace
         or not workspace.is_dir()
@@ -169,6 +174,22 @@ def here(run=HERE):
     }
 
 
+def participants(db, run):
+    members = roster(run)
+    if members is not None:
+        return members
+    # Workspace boards have no fixed roster. Exclude imported history
+    # and the human, who is addressed explicitly.
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(posts)")}
+    where = " WHERE imported IS NULL" if "imported" in columns else ""
+    authors = {
+        r[0]
+        for r in db.execute("SELECT DISTINCT author FROM posts" + where)
+        if re.fullmatch(NAME, r[0]) and len(r[0]) <= 80
+    }
+    return (authors | here(run)) - {"user"}
+
+
 def recipients(db, run, author, body):
     # Only an address list at the start sends pings. Quoted examples,
     # inherited topics, email addresses and mentions in prose don't notify.
@@ -186,18 +207,7 @@ def recipients(db, run, author, body):
     if "here" in addresses:
         names.update(here(run))
     if "everyone" in addresses:
-        if members is None:
-            # Workspace boards have no fixed roster. Exclude imported history
-            # and the human, who is addressed explicitly.
-            columns = {r["name"] for r in db.execute("PRAGMA table_info(posts)")}
-            where = " WHERE imported IS NULL" if "imported" in columns else ""
-            members = here(run) | {
-                r[0]
-                for r in db.execute("SELECT DISTINCT author FROM posts" + where)
-                if re.fullmatch(NAME, r[0]) and len(r[0]) <= 80
-            }
-            members.discard("user")
-        names.update(members)
+        names.update(members if members is not None else participants(db, run))
     names.discard(author)
     for name in names:
         pipe(name)
@@ -364,6 +374,8 @@ def main():
   post --title Plans 'Try tiles'
   read --after 7 --limit 10
   reply 7 '@w01 see #12'
+  agents
+  send --to w02 'See #12'   (visible to the whole board)
   post --to here 'Waiting agents only'   (--to everyone pings the roster)
   wait --after 7 --timeout 30
   post --topic submission 'Evidence' --progress tiles ms=17 bytes=400
@@ -392,7 +404,11 @@ def main():
     identity.add_argument("--as", "--from", dest="author", default=argparse.SUPPRESS)
     writer = argparse.ArgumentParser(add_help=False, parents=[identity])
     writer.add_argument(
-        "--to", action="append", default=[], help="name, here or everyone (repeatable)"
+        "--to",
+        "--target",
+        action="append",
+        default=[],
+        help="name, here or everyone (repeatable)",
     )
     writer.add_argument(
         "--progress",
@@ -411,7 +427,10 @@ def main():
             help=f"declare which reported metrics to {option} (once per metric)",
         )
     post = commands.add_parser(
-        "post", parents=[writer], help="start a topic or post a reply"
+        "post",
+        aliases=["send"],
+        parents=[writer],
+        help="start a topic or post a reply visible to everyone on this board",
     )
     where = post.add_mutually_exclusive_group()
     where.add_argument("--topic", "--title")
@@ -461,7 +480,8 @@ def main():
     for cmd in (post, reply, notify, broadcast):
         message = cmd.add_mutually_exclusive_group()
         message.add_argument("body", nargs="?", help="message (default: stdin)")
-        message.add_argument("--body", dest="body_flag")
+        message.add_argument("--body", "--message", dest="body_flag")
+    commands.add_parser("agents", help="list the roster addressed by @everyone")
     commands.add_parser("here", help="list agents currently waiting for a ping")
     receive = commands.add_parser(
         "inbox", aliases=["wait"], help="read pings (wait defaults to 60 seconds)"
@@ -516,7 +536,7 @@ def main():
         board_issues.normalize(a)
     if a.cmd in ("inbox", "wait") and a.wait is None:
         a.wait = 60 if a.cmd == "wait" else 0
-    if a.cmd in ("notify", "alert", "broadcast", "reply"):
+    if a.cmd in ("send", "notify", "alert", "broadcast", "reply"):
         a.cmd = "post"
     a.cmd = {"read": "feed", "wait": "inbox"}.get(a.cmd, a.cmd)
     if a.cmd in ("post", "inbox", "report") and not a.author:
@@ -682,6 +702,8 @@ def handle(db, a, body, run):
         )
     if a.cmd == "post":
         return post(db, run, a.author, body, a.topic, a.reply_to, a.progress)
+    if a.cmd == "agents":
+        return {"agents": sorted(participants(db, run))}
     if a.cmd == "here":
         return {"here": sorted(here(run))}
     if a.cmd == "inbox":

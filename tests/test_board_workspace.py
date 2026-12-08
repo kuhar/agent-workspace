@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -20,7 +21,7 @@ class WorkspaceTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.board = self.root / "board"
+        self.board = self.root / "agent-board"
         self.board.symlink_to(SKILLS / "agent-board/scripts/board.py")
         self.workspace = self.root / "Agent Workspace"
         self.repo = self.workspace / "repo"
@@ -65,6 +66,8 @@ class WorkspaceTests(unittest.TestCase):
                 [
                     SKILLS / "local-swarm/scripts/swarm.py",
                     "prepare",
+                    "--project-root",
+                    self.workspace,
                     "--root",
                     self.workspace,
                     "--seconds",
@@ -75,9 +78,16 @@ class WorkspaceTests(unittest.TestCase):
                 text=True,
             ).strip()
         )
-        worker = run / "w01"
+        scratch = Path(json.loads((run / "window.json").read_text())["scratch"])
+        worker = scratch / "w01"
         worker.mkdir()
         self.assertEqual(Path(self.call("where", cwd=worker)["run"]), run)
+        state = json.loads((run / "window.json").read_text())
+        self.assertEqual(Path(state["db"]).parent, self.db)
+        self.assertEqual(self.call("where", cwd=worker)["db"], state["db"])
+        self.assertEqual(Path(result["db"]), self.db / "main.sqlite3")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("--db", result["db"], "where", cwd=worker)
         self.assertEqual(
             self.call("agents", cwd=worker)["agents"], ["coordinator", "w01"]
         )
@@ -96,7 +106,7 @@ class WorkspaceTests(unittest.TestCase):
         campaign = json.loads(
             subprocess.check_output(
                 [
-                    run / "bin/board",
+                    run / "bin/agent-board",
                     "--as",
                     "coordinator",
                     "issue",
@@ -114,13 +124,129 @@ class WorkspaceTests(unittest.TestCase):
         (run / "window.json").unlink()
         with self.assertRaises(subprocess.CalledProcessError) as error:
             subprocess.run(
-                [run / "bin/board", "--as", "coordinator", "issue", "close", "1"],
+                [run / "bin/agent-board", "--as", "coordinator", "issue", "close", "1"],
                 cwd=self.repo,
                 check=True,
                 capture_output=True,
             )
         self.assertIn(b"incomplete swarm board", error.exception.stderr)
         self.assertEqual([p["topic"] for p in self.call("feed")["posts"]], ["Durable"])
+
+    def test_named_board_selection_and_live_wal(self):
+        main = self.call("init")
+        file = self.db / "repair.sqlite3"
+        named = self.call("--db", file, "init")
+        self.assertEqual(self.call("where", "--db", file), named)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("--db", file, "init")
+        with patch.dict(os.environ, AGENT_BOARD_DB=str(file)):
+            self.assertEqual(self.call("where"), named)
+            self.assertEqual(self.call("--db", main["db"], "where"), main)
+            self.call("--as", "peer", "issue", "create", "Repair")
+            self.call("--as", "peer", "issue", "close", "1")
+            with subprocess.Popen(
+                [self.board, "serve", "--write"],
+                cwd=self.repo,
+                stdout=subprocess.PIPE,
+                text=True,
+            ) as proc:
+                try:
+                    url = proc.stdout.readline().strip()
+                    with closing(sqlite3.connect(file)) as reader:
+                        reader.execute("BEGIN")
+                        reader.execute("SELECT * FROM posts").fetchall()
+                        self.call("--as", "peer", "reply", "1", "Last evidence")
+                        with urlopen(url + "updates?after=2", timeout=5) as resp:
+                            data = json.load(resp)
+                            self.assertEqual(data["posts"][0]["body"], "Last evidence")
+                            self.assertTrue(data["write"])
+                    request = Request(
+                        url + "post",
+                        data=b'{"reply_to":3,"body":"Follow-up"}',
+                        headers={
+                            "Origin": "http://" + urlsplit(url).netloc,
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    with urlopen(request, timeout=5) as result:
+                        self.assertEqual(json.load(result)["id"], 4)
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+            self.assertEqual(self.call("search", "evidence")["posts"][0]["id"], 3)
+            self.call("--as", "peer", "issue", "reopen", "1")
+        self.assertEqual(self.call("read")["posts"], [])
+        file.unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("--db", file, "read")
+        self.assertFalse(file.exists())
+
+    def test_viewer_alias_obeys_project_checks(self):
+        self.call("init")
+        alias = self.workspace / "shortcut"
+        alias.symlink_to(self.db)
+        viewer = SKILLS / "agent-board/scripts/serve_board.py"
+        self.db.chmod(0o755)
+        with self.assertRaises(subprocess.CalledProcessError):
+            subprocess.check_output(
+                [viewer, alias, "--write"], stderr=subprocess.PIPE, timeout=3
+            )
+        self.db.chmod(0o700)
+        subprocess.run(["git", "init", "-q", self.workspace], check=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            subprocess.check_output(
+                [viewer, alias, "--write"], stderr=subprocess.PIPE, timeout=3
+            )
+
+    def test_discovery_overrides_redirects_and_linked_worktree(self):
+        main = self.call("init")
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=a@test",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "Seed",
+                "--allow-empty",
+            ],
+            cwd=self.repo,
+            check=True,
+        )
+        outside = self.root / "other"
+        outside.mkdir()
+        work = outside / "tree"
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "--detach", work, "HEAD"],
+            cwd=self.repo,
+            check=True,
+        )
+        self.assertEqual(self.call("where", cwd=work), main)
+        other = self.call("init", outside)
+        self.assertEqual(self.call("where", cwd=work), other)
+        with patch.dict(os.environ, AGENT_BOARD_DIR=str(self.db)):
+            self.assertEqual(self.call("where", cwd=work), main)
+            self.assertEqual(self.call("where", "--db", other["db"], cwd=work), other)
+        mount = self.root / "mount" / "_agent-board"
+        mount.mkdir(mode=0o700, parents=True)
+        (mount / "redirect").write_text(os.path.relpath(self.db, mount) + "\n")
+        self.assertEqual(self.call("where", cwd=mount.parent), main)
+        (mount / "redirect").write_text(str(mount))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.call("where", cwd=mount.parent)
+
+    def test_old_project_keeps_existing_database(self):
+        self.db.mkdir(mode=0o700)
+        (self.db / "board.json").write_text('{"name":"earlier"}')
+        self.call("--as", "peer", "issue", "create", "Keep this")
+        self.assertEqual(
+            self.call("init", self.workspace)["db"], str(self.db / "board.sqlite3")
+        )
+        self.assertFalse((self.db / "main.sqlite3").exists())
+        self.assertEqual(self.call("issue", "show", "1")[0]["title"], "Keep this")
 
     def test_refuses_untrusted_or_incomplete_board(self):
         self.db.symlink_to(self.root)
@@ -134,7 +260,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(Path(self.call("init", self.workspace)["run"]), self.db)
         target = self.root / "other.sqlite3"
         target.touch()
-        link = self.db / "board.sqlite3"
+        link = self.db / "main.sqlite3"
+        link.unlink()
         link.symlink_to(target)
         for args in (["read"], ["serve"], ["serve", "--dump"]):
             with self.assertRaises(subprocess.CalledProcessError) as caught:
@@ -181,6 +308,10 @@ class WorkspaceTests(unittest.TestCase):
                 INSERT INTO issues VALUES ('old-x','Old','open',2,'bug','2026-01-01','former-author');
             """)
         self.call("issue", "import", src)
+        self.assertEqual(
+            self.call("search", "old-x")["posts"],
+            self.call("read")["posts"],
+        )
         self.assertEqual(self.call("agents")["agents"], [])
         result = self.call(
             "--as", "peer", "send", "--target", "worker", "--message", "Local"

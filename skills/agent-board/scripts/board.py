@@ -18,113 +18,11 @@ from pathlib import Path
 
 import board_issues
 import board_search
+import board_store as store
 
 HERE = Path(__file__).resolve().parent
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
 ADDRESS = re.compile(rf"^(@{NAME}(?:[ ,\t]+@{NAME})*)(?=[\s,:]|$)")
-
-
-def private(path):
-    st = path.lstat()
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        raise ValueError(
-            f"expected a private board directory owned by this user: {path}"
-        )
-    return path
-
-
-def outside_git(path):
-    # A linked worktree uses a .git file. A submodule can be inside another
-    # checkout. Skip both when locating a durable board.
-    for p in (path, *path.parents):
-        # Some shell sandboxes put empty .git directories on mount points.
-        if (p / ".git").is_file() or (p / ".git/HEAD").exists():
-            path = p.parent
-    return path
-
-
-def swarm_at(path):
-    # A checkout may itself contain directories named like a swarm. Only a
-    # run outside all Git worktrees can override workspace discovery.
-    path = outside_git(path)
-    for p in (path, *path.parents):
-        if p.name.startswith("local-swarm."):
-            if not (p / "window.json").is_file() or not (p / "board.py").is_file():
-                raise ValueError(f"incomplete swarm board: {p}")
-            return private(p)
-    return None
-
-
-def workspace_board(cwd):
-    workspace = outside_git(cwd)
-    for p in (workspace, *workspace.parents):
-        # Never let unrelated checkouts share an implicit /tmp/.agent-board.
-        if p.stat().st_mode & stat.S_IWOTH:
-            break
-        board = p / ".agent-board"
-        if board.exists() or board.is_symlink():
-            private(board)
-            if (
-                not (board / "board.json").is_file()
-                or (board / "board.json").is_symlink()
-            ):
-                raise ValueError(f"unrecognized workspace board: {board}")
-            return board
-    return None
-
-
-def initialize(workspace, name):
-    if (
-        HERE.name.startswith("local-swarm.")
-        or (HERE / "window.json").is_file()
-        or swarm_at(Path.cwd())
-    ):
-        raise ValueError("use the swarm board inside a run")
-    if workspace is None:
-        if board := workspace_board(Path.cwd()):
-            return board
-        workspace = outside_git(Path.cwd())
-    workspace = workspace.expanduser().resolve(strict=True)
-    if workspace.stat().st_mode & stat.S_IWOTH:
-        raise ValueError("choose a workspace below the shared directory")
-    if (
-        outside_git(workspace) != workspace
-        or not workspace.is_dir()
-        or workspace == workspace.parent
-        or workspace.name == ".agent-board"
-        or swarm_at(workspace)
-    ):
-        raise ValueError("choose a workspace directory outside Git and swarm runs")
-    if name is None:
-        name = (
-            re.sub("[^a-z0-9]+", "-", workspace.name.lower()).strip("-") or "workspace"
-        )
-    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
-        raise ValueError("--name must use lowercase letters, digits and single hyphens")
-    board = workspace / ".agent-board"
-    board.mkdir(mode=0o700)
-    (board / "board.json").write_text(json.dumps({"name": name}))
-    return board
-
-
-def run_path():
-    # Run copies stay pinned. The installed launcher only discovers data.
-    if HERE.name.startswith("local-swarm.") and not (HERE / "window.json").is_file():
-        raise ValueError(f"incomplete swarm board: {HERE}")
-    if Path(sys.argv[0]).name != "board" and HERE.name != "scripts":
-        return HERE
-    found = swarm_at(Path.cwd())
-    if (HERE / "window.json").is_file():
-        if found and found != HERE:
-            raise ValueError("board on PATH belongs to another swarm")
-        return private(HERE)
-    if found:
-        return found
-    if board := workspace_board(Path.cwd()):
-        return board
-    raise ValueError(
-        "no board here, run board init in a workspace or enter your swarm worktree"
-    )
 
 
 def window(run=HERE):
@@ -284,7 +182,7 @@ def inbox(db, args, run):
             state = window(run)
             left = (state.get("deadline") or math.inf) - time.time()
             if state.get("closed") or left <= 0:
-                return {**result, "closed": True}
+                return {**read(args.after), "closed": True}
             timeout = min(until - time.monotonic(), left)
             if result["posts"] or timeout <= 0:
                 return result
@@ -327,12 +225,14 @@ def progress(fields, minimize=(), maximize=()):
     return report
 
 
-def read_post(row):
+def read_post(row, *, searching=False):
     post = dict(row)
     for field in ("progress", "recipients", "issue", "imported"):
         raw = post.pop(field, None)
         if raw is not None:
-            post[field] = json.loads(raw)
+            # Ranking only needs to know whether this came from an import.
+            # Decode its notes and other metadata only for the returned page.
+            post[field] = raw if searching and field == "imported" else json.loads(raw)
     return post
 
 
@@ -370,13 +270,14 @@ def report_fields(values):
 
 
 def worker(run):
-    if Path.cwd().is_relative_to(run):
-        parts = Path.cwd().relative_to(run).parts
+    scratch = Path(window(run).get("scratch", run))
+    if Path.cwd().is_relative_to(scratch):
+        parts = Path.cwd().relative_to(scratch).parts
         if parts and parts[0].startswith("w") and parts[0] in (roster(run) or ()):
             return parts[0]
 
 
-def main():
+def arguments():
     parser = argparse.ArgumentParser(
         description="Private local board. Use --as NAME, your worker directory, or BOARD_ACTOR in that order.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -395,17 +296,23 @@ def main():
   issue close 12 --reason 'Verified in #17'""",
     )
     parser.add_argument("--as", "--agent", dest="author")
+    parser.add_argument(
+        "--db",
+        type=Path,
+        metavar="PATH",
+        help="select a board file (env AGENT_BOARD_DB)",
+    )
     commands = parser.add_subparsers(dest="cmd", required=True)
     init = commands.add_parser("init", help="create a private .agent-board outside Git")
     init.add_argument(
         "workspace",
         type=Path,
         nargs="?",
-        help="default: reuse nearest or create outside checkout",
+        help="durable project root outside Git (if omitted, reuse nearest or create outside checkout)",
     )
     init.add_argument("--name", help="board slug (default: workspace name)")
     commands.add_parser(
-        "where", help="show the selected board directory without opening the database"
+        "where", help="show the selected board directory and database path"
     )
     commands.add_parser(
         "serve", add_help=False, help="open the local viewer or --dump HTML"
@@ -532,19 +439,54 @@ def main():
         cmd.add_argument(
             "--as", dest="author", default=argparse.SUPPRESS, help=argparse.SUPPRESS
         )
-    a, extra = parser.parse_known_args()
+    # Accept the global database flag on either side of subcommands.
+    opts = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    opts.add_argument("--db", type=Path)
+    global_args, remaining = opts.parse_known_args()
+    a, extra = parser.parse_known_args(remaining)
+    a.db = global_args.db or a.db
     if extra and a.cmd != "serve":
         parser.error("unrecognized arguments: " + " ".join(extra))
+    return a, extra, parser
+
+
+def main():
+    argv = sys.argv[1:]
+    # Plain searches need no option parsing. Avoid constructing every parser
+    # and its help text in a fresh process. Options always take the normal path.
+    start = 1 if argv[:1] == ["search"] else 2 if argv[:2] == ["issue", "search"] else 0
+    if start and argv[start:] and not any(t.startswith("-") for t in argv[start:]):
+        a = argparse.Namespace(
+            cmd=argv[0],
+            action="search",
+            text=" ".join(argv[start:]),
+            limit=100,
+            offset=0,
+            label=(),
+            status=None,
+            priority=None,
+            issue_type=None,
+            parent=None,
+            title_contains=None,
+        )
+        os.umask(0o077)
+        try:
+            run = store.run_path()
+            with connect(run) as db:
+                return handle(db, a, "", run)
+        except (OSError, ValueError, sqlite3.Error, OverflowError) as exc:
+            arguments()[2].error(str(exc))
+    a, extra, parser = arguments()
     os.umask(0o077)
     try:
         if a.cmd == "init":
-            return {"run": str(initialize(a.workspace, a.name))}
+            return store.location(store.initialize(a.workspace, a.name, a.db))
         if a.cmd == "serve":
             import serve_board
 
-            serve_board.main(extra, discover=run_path)
+            serve_board.main(extra, discover=lambda: store.run_path(a.db))
             return None
-        run = run_path()
+        run = store.run_path(a.db)
         a.author = a.author or worker(run) or os.environ.get("BOARD_ACTOR")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
@@ -600,7 +542,7 @@ def main():
                 parser.error("supply --title or start with @NAME")
     try:
         if a.cmd == "where":
-            return {"run": str(run)}
+            return store.location(run)
         with connect(run) as db:
             if a.cmd == "export" or (a.cmd == "issue" and a.action == "export"):
                 rows = history(db, getattr(a, "after", 0))
@@ -622,14 +564,18 @@ def main():
 
 @contextmanager
 def connect(run):
-    if (run / "board.sqlite3").is_symlink():
+    db_path = store.database(run)
+    if db_path.is_symlink():
         raise ValueError("refusing a linked board database")
-    with closing(sqlite3.connect(run / "board.sqlite3", timeout=30)) as db:
+    # Named boards and main.sqlite3 are created only by explicit setup.
+    mode = "rwc" if db_path.name == store.LEGACY else "rw"
+    uri = db_path.absolute().as_uri() + "?mode=" + mode
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
         db.row_factory = sqlite3.Row
         # Serialize the initial WAL transition. It can otherwise race despite
         # the busy timeout. No file lock is held for normal reads and writes.
         if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-            lock = "board.json" if run.name == ".agent-board" else "board.py"
+            lock = "board.json" if (run / "board.json").is_file() else "board.py"
             with (run / lock).open("rb") as init:
                 fcntl.flock(init, fcntl.LOCK_EX)
                 if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
@@ -663,7 +609,7 @@ def history(db, after):
 
 
 def post(db, run, author, body, topic=None, reply_to=None, progress=None, change=None):
-    if run.name == ".agent-board" and not valid_inbox(author):
+    if not valid_inbox(author) and not window(run):
         raise ValueError("invalid or reserved inbox name. Use a name like sam-dev")
     state = None
     if progress is None and not change:
@@ -746,10 +692,18 @@ def handle(db, a, body, run):
     if a.cmd in ("issue", "br") and board_issues.writing(a):
         board_issues.prepare(a)
         return post(db, run, a.author, None, change=a)
-    posts = [read_post(r) for r in db.execute("SELECT * FROM posts ORDER BY id")]
+    searching = a.cmd == "search" or a.action == "search"
+    posts = [
+        read_post(r, searching=searching)
+        for r in db.execute("SELECT * FROM posts ORDER BY id")
+    ]
     if a.cmd == "search":
         hits = board_search.search(posts, board_issues.states(posts), a.text)
-        return board_search.results(hits, "posts", a)
+        data = board_search.results(hits, "posts", a)
+        for p in data["posts"]:
+            if "imported" in p:
+                p["imported"] = json.loads(p["imported"])
+        return data
     return board_issues.inspect(posts, a)
 
 

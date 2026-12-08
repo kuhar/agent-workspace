@@ -14,7 +14,7 @@ from contextlib import closing
 def check(temp):
     p = pathlib.Path(temp)
     script = p / "board.py"
-    for name in ("board.py", "board_issues.py", "board_search.py"):
+    for name in ("board.py", "board_issues.py", "board_search.py", "board_store.py"):
         shutil.copyfile(pathlib.Path(__file__).with_name(name), p / name)
     for c in "ab":
         (p / c).mkdir()

@@ -775,7 +775,7 @@ function filters(names, topic, q) {
   $("reset").href = url({page:null, agent:null, q:null, topic:null, status:null});
 }
 const submission = p => p.topic === "submission" && !issues.has(p.root);
-let searchKey, searchHits;
+let searchCache = {};
 function scope(view) {
   const names = params.getAll("agent"), topic = params.get("topic") || "", q = (params.get("q") || "").slice(0,1000);
   const tracker = view === "issues", status = tracker && params.get("status");
@@ -784,37 +784,14 @@ function scope(view) {
     && (!status || statuses(issues.get(p.root),issues).includes(status));
   return {names,topic,q,allowed,status};
 }
-async function matches(view, current, live) {
+function matches(view) {
   const {status,names,topic,q,allowed} = scope(view);
-  const query = (status ? "status:" + status + " " : "") + q;
-  const args = new URLSearchParams({through:cursor,q:query,view,topic});
-  for (const n of names) args.append("agent",n);
-  const key = args.toString(), through = cursor;
-  if (searchKey === key) return searchHits;
-  const local = () => offlineSearch(posts.values(),issues,query,[...posts.values()].filter(allowed));
-  let hits;
-  if (snapshot) hits = local();
-  else {
-    list.setAttribute("aria-busy","true");
-    const slow = setTimeout(() => {
-      if (!live && params === current) $("results").textContent = "Searching…";
-    },200);
-    try {
-      const response = await fetch("search?"+key, {signal:AbortSignal.timeout(3000)});
-      if (!response.ok) throw new Error(response.status);
-      hits = await response.json();
-    } catch {
-      // Use the same fallback for an unreachable server and an old cursor.
-    } finally {
-      clearTimeout(slow);
-      if (params === current) list.removeAttribute("aria-busy");
-    }
-    if (params !== current) return;
-    if (!hits || through !== cursor) {
-      hits = local();
-      args.set("through",cursor);
-    }
-  }
+  // Both views already hold all posts through cursor. Reuse that snapshot,
+  // including its typo vocabulary, until the next update changes the feed.
+  if (searchCache.cursor !== cursor) searchCache = {cursor};
+  const key = JSON.stringify([q,view,topic,names,status]);
+  if (searchCache.key === key) return searchCache.hits;
+  const hits = searchBoard(posts.values(),issues,q,[...posts.values()].filter(allowed),searchCache);
   const terms = termsOf(q).filter(([,neg,field]) => !neg && !field);
   const positive = terms.map(([, , ,quoted,bare]) => quoted || bare).filter(Boolean);
   const ids = new Set(positive.filter(w => /^#\d+$/.test(w)));
@@ -826,9 +803,9 @@ async function matches(view, current, live) {
     marked.set(id,pairs.length ? positive.map(w => Object.hasOwn(fixes,w) ? fixes[w] : w) : positive);
     rows.push(posts.get(id));
   }
-  searchKey = args.toString();
-  searchHits = {rows,marked,corrections,ids};
-  return searchHits;
+  searchCache.key = key;
+  searchCache.hits = {rows,marked,corrections,ids};
+  return searchCache.hits;
 }
 function navigation(view) {
   const counts = {threads:threads.size, feed:posts.size, issues:issues.size,
@@ -938,21 +915,14 @@ function deferUpdates() {
   $("updates").hidden = false;
   return true;
 }
-async function draw(live = false) {
-  // Never let an unchanged poll invalidate a slower search. matches()
-  // catches up to the newest cursor before publishing results.
-  if (live && (deferUpdates() || list.hasAttribute("aria-busy"))) return;
+function draw(live = false) {
+  if (live && deferUpdates()) return;
   params = new URLSearchParams(location.hash.slice(1));
   const view = Object.hasOwn(views, params.get("view")) ? params.get("view") : "threads";
   const focus = posts.get(Number(params.get("post")));
   const append = live && focus && $("post-" + focus.id)?.classList.contains("selected");
-  const current = params, through = cursor;
-  let hits;
-  list.removeAttribute("aria-busy");
-  if (!focus && !live) navigation(view);
-  if (posts.size && params.get("q")?.trim()) hits = await matches(view,current,live);
-  if (params !== current || (live && deferUpdates())) return;
-  if (!focus && (live || through !== cursor)) navigation(view);
+  if (!focus) navigation(view);
+  const hits = posts.size && params.get("q")?.trim() ? matches(view) : null;
   highlights = hits?.marked || new Map();
   bareIDs = hits?.ids || new Set();
   if (!focus) $("issue-info").replaceChildren();

@@ -391,7 +391,9 @@ class CollaborationTests(unittest.TestCase):
             "tiny=1e-7",
         )
         self.issue("update", 5, "--notes", "stable latency")
-        self.send("stale")
+        # Exactly 80 code points between the starts, even with surrogate pairs.
+        self.send("stale proof " + "🔬" * 73 + " checked 0x99999999 9999")
+        self.send("proof " + "x" * 74 + " checked " + "0x99999999 " * 100)
         cases = {
             "vector scoreboard": [1, 4, 3, 2],
             "vector scorebaord": [1, 4, 3, 2],
@@ -406,6 +408,10 @@ class CollaborationTests(unittest.TestCase):
             '"#1"': [4],
             "#10": [3],
             "id:#1": [1],
+            "id:#": [],
+            "proof checked": [8, 9],
+            "9999": [8, 9],
+            "thread:missing": [],
             'topic:"cache path" -failed': [4],
             "thread:5 from:w02 has:ping has:issue label:io": [6],
             "has:progress candidate-a rows=42": [6],
@@ -419,6 +425,12 @@ class CollaborationTests(unittest.TestCase):
                     [p["id"] for p in self.call("search", query)["posts"]], ids
                 )
         page = self.call("search", "vector scoreboard", "--limit", 2)
+        for cmd in (("search",), ("issue", "search")):
+            for query in ("vector scoreboard", "stable latnecy", "status:ready"):
+                self.assertEqual(
+                    self.call(*cmd, query),
+                    self.call(*cmd, query, "--limit", 100, "--offset", 0),
+                )
         self.assertEqual(page["next_offset"], 2)
         page = self.call("search", "vector scoreboard", "--offset", 2)
         self.assertEqual([p["id"] for p in page["posts"]], [3, 2])
@@ -434,7 +446,7 @@ class CollaborationTests(unittest.TestCase):
                   p.index=indexPost(p,issues.get(p.root));
                 }
                 console.log(JSON.stringify(queries.map(q =>
-                  offlineSearch(posts,issues,q,posts).map(([id]) => id))));
+                  searchBoard(posts,issues,q,posts).map(([id]) => id))));
             """
             data = json.dumps(
                 {"posts": self.call("feed")["posts"], "queries": list(cases)}

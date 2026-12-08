@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,7 @@ def prepare(args):
         "board_import.py",
         "board_search.py",
         "board_search.js",
+        "board_store.py",
         "test_board.py",
         "serve_board.py",
         "viewer.html",
@@ -48,21 +50,33 @@ def prepare(args):
             "install the agent-board skill beside local-swarm before preparing a run"
         )
     sys.path.insert(0, str(board_dir))
-    from board import outside_git
+    import board_store as store
 
-    if outside_git(root) != root:
-        raise SystemExit("--root must be outside Git checkouts")
-    run = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
+    if (
+        store.outside_git(root) != root
+        or store.local_run(root)
+        or any(part in store.DIRS for part in root.parts)
+    ):
+        raise SystemExit("--root must be outside Git checkouts and boards")
+    if os.environ.get("AGENT_BOARD_DB") or os.environ.get("AGENT_BOARD_DIR"):
+        raise SystemExit(
+            "unset board environment overrides before preparing a new campaign"
+        )
+    name = args.name or "swarm"
+    # Give the database a permanent name. Never rotate a file under live writers.
+    project = store.workspace(args.project_root)
+    key = f"{name[:64].rstrip('-')}-{time.strftime('%Y%m%d')}-{secrets.token_hex(4)}"
+    run = store.new_campaign(project, key, name, swarm=True)
     shutil.copyfile(HERE / "swarm.py", run / "swarm.py")
-    for name in files:
-        shutil.copyfile(board_dir / name, run / name)
+    for file in files:
+        shutil.copyfile(board_dir / file, run / file)
     (run / "board.py").chmod(0o700)
     (run / "bin").mkdir()
-    (run / "bin" / "board").symlink_to("../board.py")
+    (run / "bin" / "agent-board").symlink_to("../board.py")
     with (run / "test_board.log").open("w") as log:
         subprocess.run(
             [sys.executable, run / "test_board.py"],
-            env={**os.environ, "TMPDIR": str(run)},
+            env={**os.environ, "TMPDIR": str(root)},
             stdout=log,
             check=True,
         )
@@ -70,8 +84,11 @@ def prepare(args):
     if not args.lock:
         lock.touch()
     (run / QUEUE.name).mkdir()
+    scratch = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
     state = {
-        "name": args.name,
+        "name": name,
+        "scratch": str(scratch),
+        "db": str(store.database(run)),
         "agents": args.agents,
         "waiting": [f"w{i:02}" for i in range(1, args.agents + 1)],
         "seconds": args.seconds,
@@ -82,6 +99,7 @@ def prepare(args):
         "closed": False,
     }
     (run / STATE.name).write_text(json.dumps(state))
+    (scratch / "campaign").symlink_to(run, target_is_directory=True)
     print(run)
 
 
@@ -200,7 +218,7 @@ def locked(command, label):
     state = read()
     require_open(state)
     job = {
-        "cwd": os.path.relpath(Path.cwd(), HERE),
+        "cwd": os.path.relpath(Path.cwd(), state["scratch"]),
         "label": label or Path(command[0]).name,
         "queued": time.time(),
         "start": None,
@@ -244,7 +262,15 @@ def main():
     cmds = parser.add_subparsers(dest="cmd", required=True)
     setup = cmds.add_parser("prepare")
     setup.add_argument("--name", help="board name, e.g. parser-bug-fixes")
-    setup.add_argument("--root", type=Path, default=Path("/tmp"))
+    setup.add_argument(
+        "--project-root", type=Path, required=True, help="durable workspace outside Git"
+    )
+    setup.add_argument(
+        "--root",
+        type=Path,
+        default=Path("/tmp"),
+        help="parent for worktrees and scratch only",
+    )
     setup.add_argument("--agents", type=int, required=True)
     setup.add_argument("--seconds", type=int, required=True)
     setup.add_argument(
@@ -263,7 +289,10 @@ def main():
     job.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.cmd == "prepare":
-        prepare(args)
+        try:
+            prepare(args)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     elif not STATE.is_file():
         parser.error("use the copy of swarm.py in the private run directory")
     elif args.cmd == "status":

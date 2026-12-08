@@ -7,7 +7,7 @@ import sys
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from board_search import blocked, fields, results, search
+from board_search import blocked, results, search, status_matches
 
 STATUSES = ("open", "in_progress", "deferred", "closed")
 
@@ -266,8 +266,7 @@ def inspect(posts, a):
     allowed = set()
     requested_labels = labels(a.label)
     for i, issue in issues.items():
-        attrs = fields(roots[i], issue, issues)
-        if a.action == "ready" and "ready" not in attrs["status"]:
+        if a.action == "ready" and not status_matches(issue, issues, "ready"):
             continue
         if (
             a.action == "list"
@@ -275,7 +274,7 @@ def inspect(posts, a):
             and issue["status"] == "closed"
         ):
             continue
-        if a.status and a.status not in attrs["status"]:
+        if a.status and not status_matches(issue, issues, a.status):
             continue
         if a.priority is not None and a.priority != issue["priority"]:
             continue
@@ -297,12 +296,16 @@ def inspect(posts, a):
         for score, p, fixes in search(posts, issues, query, allowed):
             i = p["root"]
             if i not in seen:
-                hits.append((score, {**summary(i), "match_id": p["id"]}, fixes))
+                hits.append((score, (i, p["id"]), fixes))
                 seen.add(i)
     else:
         for i in sorted(allowed, key=lambda i: (issues[i]["priority"], -i)):
-            hits.append((None, summary(i), {}))
+            hits.append((None, (i, None), {}))
     data = results(hits, "issues", a)
+    data["issues"] = [
+        {**summary(i), "match_id": match} if match is not None else summary(i)
+        for i, match in data["issues"]
+    ]
     data.update(
         limit=a.limit, offset=a.offset, has_more=data["next_offset"] is not None
     )

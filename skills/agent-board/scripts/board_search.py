@@ -9,7 +9,8 @@ QUERY = re.compile(
     re.IGNORECASE,
 )
 REF = re.compile(r"(?<![\w/])#([1-9][0-9]*)\b", re.ASCII)
-WORD = re.compile("[a-z0-9]+")
+ALNUM = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
+SEPARATORS = bytes(i if chr(i) in ALNUM else 32 for i in range(256))
 
 
 def blocked(issue, issues, *, direct=False):
@@ -26,43 +27,55 @@ def blocked(issue, issues, *, direct=False):
     return sorted(i for i in needs if issues.get(i, {}).get("status") != "closed")
 
 
-def fields(p, issue, issues):
-    has = [
-        key
-        for key, present in (
-            ("progress", p.get("progress")),
-            ("ping", p.get("recipients")),
-            ("issue", issue),
+def status_matches(issue, issues, value):
+    if value == issue["status"]:
+        return True
+    if value not in ("ready", "blocked") or issue["status"] not in (
+        "open",
+        "in_progress",
+    ):
+        return False
+    if blocked(issue, issues):
+        return value == "blocked"
+    return value == "ready" and (
+        not issue.get("source_id") or issue["status"] == "open"
+    )
+
+
+def matches_field(p, issue, issues, field, value):
+    # Check only the requested attribute. In particular, only readiness
+    # queries need to walk dependencies.
+    if field == "from":
+        return p["author"] == value
+    if field == "to":
+        return value in p.get("recipients", ())
+    if field == "topic":
+        return p["topic"].lower() == value
+    if field in ("thread", "id"):
+        key = p["id"] if field == "id" else p["root"]
+        return value == str(key) or (
+            issue is not None
+            and "source_id" in issue
+            and key == p["root"]
+            and issue["source_id"].lower() == value
         )
-        if present
-    ]
-    result = {
-        "from": [p["author"]],
-        "to": p.get("recipients", []),
-        "topic": [p["topic"].lower()],
-        "id": [str(p["id"])],
-        "thread": [str(p["root"])],
-        "has": has,
-    }
-    if issue:
-        status = [issue["status"]]
-        if issue["status"] in ("open", "in_progress"):
-            if blocked(issue, issues):
-                status.append("blocked")
-            elif not issue.get("source_id") or issue["status"] == "open":
-                status.append("ready")
-        if "source_id" in issue:
-            key = issue["source_id"].lower()
-            if p["id"] == p["root"]:
-                result["id"].append(key)
-            result["thread"].append(key)
-        result.update(
-            status=status,
-            type=[issue["issue_type"]],
-            priority=[str(issue["priority"])],
-            label=[s.lower() for s in issue["labels"]],
-        )
-    return result
+    if field == "has":
+        if value == "issue":
+            return bool(issue)
+        if value == "ping":
+            return bool(p.get("recipients"))
+        return value == "progress" and bool(p.get("progress"))
+    if not issue:
+        return False
+    if field == "status":
+        return status_matches(issue, issues, value)
+    if field == "type":
+        return issue["issue_type"] == value
+    if field == "priority":
+        return str(issue["priority"]) == value
+    if field == "label":
+        return any(label.lower() == value for label in issue["labels"])
+    return False
 
 
 def number(value):
@@ -75,19 +88,15 @@ def number(value):
 
 
 def document(p, issue):
-    report = p.get("progress", {})
+    report = p.get("progress")
     key = issue.get("source_id", "") if issue else ""
-    header = "\n".join([p["topic"], report.get("candidate", ""), key]).lower()
-    text = "\n".join(
-        [
-            header,
-            p["author"],
-            p["body"],
-            *(f"{k}={number(v)}" for k, v in report.get("metrics", [])),
-            *(issue["labels"] if issue else []),
-        ]
-    ).lower()
-    return header, text
+    header = "\n".join((p["topic"], report["candidate"] if report else "", key)).lower()
+    parts = [header, p["author"], p["body"]]
+    if report:
+        parts.extend(f"{k}={number(v)}" for k, v in report["metrics"])
+    if issue:
+        parts.extend(issue["labels"])
+    return header, "\n".join(parts).lower()
 
 
 def editable(word):
@@ -122,7 +131,29 @@ def clustered(text, words):
     return False
 
 
-def rank(p, header, text, terms, attrs, alternatives, source):
+def whole(text, word):
+    """Test for a complete [a-z0-9]+ word without tokenizing long logs."""
+    if not word.isascii() or not word.isalnum():
+        return False
+    pos = text.find(word)
+    if pos < 0:
+        return False
+    end = pos + len(word)
+    if (not pos or text[pos - 1] not in ALNUM) and (
+        end == len(text) or text[end] not in ALNUM
+    ):
+        return True
+    if text.find(word, end) < 0:
+        return False
+    # Dense logs can have millions of embedded matches. Scan for a delimited
+    # token in bulk instead of examining each overlapping substring in Python.
+    normalized = text.encode("ascii", "replace").translate(SEPARATORS)
+    return b" " + word.encode() + b" " in b" " + normalized + b" "
+
+
+def rank(p, header, text, terms, issues, alternatives):
+    issue = issues.get(p["root"])
+    source = issue and issue.get("source_id")
     words, fixes = [], {}
     own = 0
     for neg, field, quote, bare in terms:
@@ -132,7 +163,7 @@ def rank(p, header, text, terms, attrs, alternatives, source):
         if field:
             if field in ("thread", "id"):
                 value = value.removeprefix("#")
-            found = value in attrs.get(field, [])
+            found = matches_field(p, issue, issues, field, value)
         elif value.startswith("#") and re.fullmatch("#[0-9]+", value):
             key = value[1:]
             own += not quote and key == str(p["id"])
@@ -153,12 +184,10 @@ def rank(p, header, text, terms, attrs, alternatives, source):
                 )
             )
         else:
-            own += (
-                p["root"] == p["id"]
-                and p.get("issue", {}).get("source_id", "").lower() == value
-            )
+            if source and p["root"] == p["id"] and source.lower() == value:
+                own += 1
             found = value in text
-            if not found and not neg and bare:
+            if alternatives and not found and not neg and bare:
                 fix = next((s for s in alternatives.get(bare, []) if s in text), None)
                 if fix:
                     fixes[bare] = value = fix
@@ -167,13 +196,23 @@ def rank(p, header, text, terms, attrs, alternatives, source):
                 words.append(value)
         if bool(neg) == found:
             return None
-    phrase = len(words) > 1 and " ".join(words) in text
-    tokens = set(WORD.findall(text)) if words else set()
+    if len(words) <= 1:
+        word = words[0] if words else ""
+        return (
+            own,
+            -len(fixes),
+            False,
+            whole(text, word),
+            False,
+            bool(word and word in header),
+            p["id"],
+        ), fixes
+    phrase = " ".join(words) in text
     score = (
         own,
         -len(fixes),
         phrase,
-        sum(w in tokens for w in words),
+        sum(whole(text, w) for w in words),
         clustered(text, words),
         sum(w in header for w in words),
         p["id"],
@@ -190,9 +229,12 @@ class Index:
 
     @cached_property
     def vocabulary(self):
-        return {
-            w for _, _, text in self.docs for w in WORD.findall(text) if len(w) >= 4
-        }
+        # Only ASCII alphanumeric tokens are eligible. Split in bulk and
+        # decode each unique token once. Non-ASCII characters are separators.
+        words = set()
+        for _, _, text in self.docs:
+            words.update(text.encode("ascii", "replace").translate(SEPARATORS).split())
+        return {word.decode() for word in words if len(word) >= 4}
 
 
 def search(posts, issues, query, allowed=None):
@@ -208,7 +250,6 @@ def ranked(index, query, allowed=None, names=()):
         for i, t in enumerate(parsed)
         if not (0 < i < len(parsed) - 1 and t == ("", "", "", "AND"))
     ]
-    has_fields = any(t[1] for t in terms)
     issues = index.issues
 
     def match(alternatives):
@@ -218,17 +259,7 @@ def ranked(index, query, allowed=None, names=()):
                 continue
             if names and p["author"] not in names:
                 continue
-            issue = issues.get(p["root"])
-            attrs = fields(p, issue, issues) if has_fields else {}
-            result = rank(
-                p,
-                header,
-                text,
-                terms,
-                attrs,
-                alternatives,
-                issue and issue.get("source_id"),
-            )
+            result = rank(p, header, text, terms, issues, alternatives)
             if result is not None:
                 score, fixes = result
                 hits.append((score, p, fixes))
@@ -247,7 +278,7 @@ def ranked(index, query, allowed=None, names=()):
         w: sorted(
             s
             for s in vocab
-            if s.isalpha() and not re.fullmatch("[a-f]+", s) and one_edit(w, s)
+            if s.isalpha() and one_edit(w, s) and not re.fullmatch("[a-f]+", s)
         )
         for w in eligible - vocab
     }

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+import board_store as store
 from board import connect, post, read_post
 from board_issues import states
 from board_search import Index, ranked
@@ -23,11 +24,15 @@ BATCH = 500
 
 
 def metadata(folder):
-    return folder / ("board.json" if folder.name == ".agent-board" else "window.json")
+    return folder / (
+        "board.json"
+        if folder.name in store.DIRS or store.named(folder)
+        else "window.json"
+    )
 
 
-def board_name(db):
-    window = metadata(db.parent)
+def board_name(db, run):
+    window = metadata(run)
     if window.is_file():
         state = json.loads(window.read_text(encoding="utf-8"))
         if isinstance(state, dict) and state.get("name"):
@@ -35,13 +40,31 @@ def board_name(db):
     return db.parent.parent.name if db.parent.name == "harness" else db.parent.name
 
 
-def updates(db, after, archive, name, limit=BATCH):
+def updates(db, after, archive, name, limit=BATCH, *, run=None):
     if db.is_symlink():
         raise sqlite3.OperationalError("refusing a linked board database")
-    data = {"name": name, "archive": archive, "posts": [], "more": False}
-    if db.parent.name == ".agent-board":
+    run = run or db.parent
+    data = {
+        "name": name,
+        "archive": archive,
+        "posts": [],
+        "more": False,
+    }
+    if (
+        run.name in store.DIRS
+        or store.named(run)
+        and not (run / "window.json").is_file()
+    ):
         data["workspace"] = True
-    if not after and not db.exists() and metadata(db.parent).is_file():
+    if (
+        not after
+        and metadata(run).is_file()
+        and (
+            (db.name == store.LEGACY and not db.exists())
+            or db.is_file()
+            and not db.stat().st_size
+        )
+    ):
         return data  # Prepared, no posts yet.
     # Open fresh snapshots so writers can checkpoint and WAL commits are visible.
     uri = db.as_uri() + "?mode=ro" + ("&immutable=1" if archive else "")
@@ -94,13 +117,13 @@ def matches(index_at, args):
     return [[p["id"], fixes] for _, p, fixes in hits]
 
 
-def serve(db, port, archive, name, write):
+def serve(db, port, archive, name, write, run):
     prefix = "/" + secrets.token_urlsafe(18) + "/"
     page = document()
 
     @lru_cache(maxsize=1)
     def index_at(through):
-        rows = updates(db, 0, archive, name, limit=-1)["posts"]
+        rows = updates(db, 0, archive, name, limit=-1, run=run)["posts"]
         if through and (not rows or through > rows[-1]["id"]):
             raise ValueError("cursor ahead of board")
         rows = [p for p in rows if p["id"] <= through]
@@ -144,7 +167,7 @@ def serve(db, port, archive, name, write):
                     self.send_error(400)
                     return
                 try:
-                    data = updates(db, after, archive, name)
+                    data = updates(db, after, archive, name, run=run)
                     data["write"] = write
                 except sqlite3.Error:
                     self.send_error(503, "Board unavailable")
@@ -200,8 +223,10 @@ def serve(db, port, archive, name, write):
                     or not 0 < data["reply_to"] < 2**63
                 ):
                     raise ValueError("invalid reply ID")
-                with connect(db.parent) as conn:
-                    result = post(conn, db.parent, "user", **data)
+                if store.database(run) != db:
+                    raise ValueError("board path changed")
+                with connect(run) as conn:
+                    result = post(conn, run, "user", **data)
             except (ValueError, RecursionError) as exc:
                 self.respond("application/json", json.dumps({"error": str(exc)}), 400)
                 return
@@ -220,7 +245,7 @@ def serve(db, port, archive, name, write):
 
 def main(argv=None, *, discover=None):
     parser = argparse.ArgumentParser(
-        prog="board serve" if discover else None, description=__doc__
+        prog="agent-board serve" if discover else None, description=__doc__
     )
     if discover is None:
         parser.add_argument(
@@ -252,11 +277,24 @@ def main(argv=None, *, discover=None):
         help="let anyone with the private live URL post and reply as user",
     )
     args = parser.parse_args(argv)
-    path = discover() if discover else args.board.expanduser().resolve()
-    db = path / "board.sqlite3" if path.is_dir() else path
+    path = discover() if discover else store.absolute(args.board)
+    if path.is_dir():
+        # The scratch link and other directory aliases must select and
+        # validate exactly the same store as its canonical directory.
+        if path.name in store.DIRS and path.is_symlink():
+            parser.error("refusing a linked board directory")
+        run = path.resolve(strict=True)
+        if run.name in store.DIRS:
+            run = store.project(run)
+        elif store.named(run):
+            store.campaign(run)
+        db = store.database(run)
+    else:
+        db = path
+        run = store.from_db(db) if db.parent.name in store.DIRS else db.parent
     if db.is_symlink():
         parser.error("refusing a linked board database")
-    if not db.is_file() and not metadata(path).is_file():
+    if not db.is_file() and (db.name != store.LEGACY or not metadata(run).is_file()):
         parser.error(f"no board at {db}. Specify a run directory or SQLite file")
     wal = db.with_name(db.name + "-wal")
     if args.archive and (not db.is_file() or (wal.exists() and wal.stat().st_size)):
@@ -268,10 +306,10 @@ def main(argv=None, *, discover=None):
     if args.write and (
         args.archive
         or args.dump is not None
-        or db.name != "board.sqlite3"
+        or db != store.database(run)
         or not (
-            (db.parent / "board.py").is_file()
-            or (db.parent.name == ".agent-board" and metadata(db.parent).is_file())
+            (run / "board.py").is_file()
+            or (db.parent.name in store.DIRS and metadata(run).is_file())
         )
     ):
         parser.error(
@@ -279,12 +317,12 @@ def main(argv=None, *, discover=None):
         )
     os.umask(0o077)
     try:
-        name = board_name(db)
+        name = board_name(db, run)
         if args.dump is None:
-            serve(db, args.port, args.archive, name, args.write)
+            serve(db, args.port, args.archive, name, args.write, run)
         else:
             # A single SELECT captures all committed posts at the same instant.
-            page = document(updates(db, 0, args.archive, name, limit=-1))
+            page = document(updates(db, 0, args.archive, name, limit=-1, run=run))
             if args.dump == "-":
                 sys.stdout.buffer.write(page.encode())
             else:

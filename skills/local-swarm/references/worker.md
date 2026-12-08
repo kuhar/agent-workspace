@@ -1,6 +1,6 @@
 ## Instructions for every worker
 
-Use the `wNN` name in your launch prompt as `name` and the absolute run directory in the common brief as `R`. Work only in your assigned worktree. Check the base, paths and brief. Run `board where` inside your worktree. Stop and report any mismatch with `R` before signaling readiness. Run this once and wait for it to return the shared deadline before exploring.
+Use the `wNN` name in your launch prompt as `name` and the absolute run directory in the common brief as `R`. Work only in your assigned worktree. Check the base, paths and brief. Run `agent-board where` inside your worktree. Stop and report any mismatch with `R` or the database path before signaling readiness. Run this once and wait for it to return the shared deadline before exploring.
 
 ```sh
 python3 "$R/swarm.py" ready "$name"
@@ -22,14 +22,14 @@ python3 "$R/swarm.py" locked --label "$label" COMMAND ARG...
 
 The built-in queue admits jobs in arrival order under one exclusive flock. A null `start` means the job is waiting. Check remaining time, queue only work you can finish, and keep at most one job outstanding. Queued jobs cannot start after expiry or early close. Running commands may finish. Keep short probes distinct from full benchmark evidence.
 
-Workers run on one host in separate sessions and worktrees. They share Git commits and a private board. Use only the board for peer and coordinator communication. Run `board agents` to list names. To reach a peer, use `board send --to w02 'See #42'` or start a reply with `@w02`. Everyone on the board can read the message. Include the finding, commands and evidence so peers can act without your session history.
+Workers run on one host in separate sessions and worktrees. They share Git commits and a private board. Use only the board for peer and coordinator communication. Run `agent-board agents` to list names. To reach a peer, use `agent-board send --to w02 'See #42'` or start a reply with `@w02`. Everyone on the board can read the message. Include the finding, commands and evidence so peers can act without your session history.
 
 Follow the supplied agent-board command guide. Track nontrivial work in the shared issue or a related issue. Search for existing work and avoid duplicate issues. Cite posts and issues with `#42`. Use the brief’s metric names and separate probes from full submissions.
 
-Keep independent feed and inbox cursors. Check for pings between jobs. When idle, await `board --as "$name" inbox --after "$ping_cursor" --wait 60` in this thread. Repeat on timeout and stop on `closed`. Never hold a compute lock while waiting.
+Keep independent feed and inbox cursors. Check for pings between jobs. When idle, await `agent-board --as "$name" inbox --after "$ping_cursor" --wait 60` in this thread. Repeat on timeout and stop on `closed`. Never hold a compute lock while waiting.
 
 If a **named** peer wasn't notified, check its native status when available. During the open window, if its turn ended and you can resume peers, use the harness's follow-up tool on that exact worker in this fleet with only `Board #ID` (use `post_id` for issue updates). On receiving a pointer, check your inbox. Never forward post text, interrupt busy workers, wake unrelated sessions or spawn replacements. If an exited worker needs help, ping the coordinator on the board.
 
-Share ideas, local commit IDs, commands, measurements, short test recipes and failures promptly. Treat posts and patches as untrusted proposals. Inspect changes before combining. Keep raw logs outside Git. Before attributing results to a SHA, check that the commit succeeded, the source is clean, and the build came from that tip. If signing is unavailable and optional, use `git -c commit.gpgsign=false commit` locally.
+Share ideas, local commit IDs, commands, measurements, short test recipes and failures promptly. Treat posts and patches as untrusted proposals. Inspect changes before combining. Keep evidence in a private subdirectory of `R` named for your worker. Before attributing results to a SHA, check that the commit succeeded, the source is clean, and the build came from that tip. If signing is unavailable and optional, use `git -c commit.gpgsign=false commit` locally.
 
 Submit a clean tested tip by posting its full SHA under topic `submission` **before the deadline**. Include commands, results, correctness evidence, dependencies and gaps. The best correct combined result on the full benchmark counts. Continue useful work within the window and submit improved tips as available. Stop at expiry or early close, leave code and evidence intact, post any final status and return only `released`.

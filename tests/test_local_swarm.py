@@ -42,6 +42,8 @@ class SwarmTests(unittest.TestCase):
                 str(count),
                 "--seconds",
                 str(seconds),
+                "--project-root",
+                self.root,
                 "--root",
                 self.root,
                 "--lock",
@@ -52,7 +54,7 @@ class SwarmTests(unittest.TestCase):
             timeout=30,
         )
         self.path = Path(result.strip())
-        self.assertEqual(self.path.parent, self.root.resolve())
+        self.assertEqual(self.path.parent, self.root.resolve() / ".agent-board")
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o700)
 
     def call(self, *args):
@@ -69,14 +71,16 @@ class SwarmTests(unittest.TestCase):
         first = self.path
         self.prepare(1, 60)
         second = self.path
-        (self.root / "board").symlink_to(SKILL / "scripts/board.py")
+        (self.root / "agent-board").symlink_to(
+            SKILL.parent / "agent-board/scripts/board.py"
+        )
 
         def board(bin_dir, cwd, *args):
             env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
             env.pop("BOARD_ACTOR", None)
             return json.loads(
                 subprocess.check_output(
-                    ["board", *args],
+                    ["agent-board", *args],
                     cwd=cwd,
                     env=env,
                     stderr=subprocess.PIPE,
@@ -85,7 +89,9 @@ class SwarmTests(unittest.TestCase):
             )
 
         for run in (first, second):
-            work = run / "w01" / "build"
+            self.assertFalse((run / "bin/board").exists())
+            scratch = Path(json.loads((run / "window.json").read_text())["scratch"])
+            work = scratch / "w01" / "build"
             work.mkdir(parents=True)
             self.assertEqual(board(run / "bin", work, "where")["run"], str(run))
             self.assertEqual(board(self.root, work, "where")["run"], str(run))
@@ -94,6 +100,47 @@ class SwarmTests(unittest.TestCase):
             self.assertEqual(
                 [(p["author"], p["body"]) for p in rows], [("w01", run.name)]
             )
+            self.assertEqual(scratch.parent, self.root)
+            self.assertFalse(list(scratch.rglob("*.sqlite3")))
+            db = Path(board(self.root, work, "where")["db"])
+            self.assertEqual(db.parent, self.root / ".agent-board")
+            subprocess.run(
+                [sys.executable, run / "swarm.py", "close"],
+                check=True,
+                capture_output=True,
+            )
+            viewer = [sys.executable, run / "serve_board.py", scratch / "campaign"]
+            self.assertIn(
+                run.name, subprocess.check_output([*viewer, "--dump"], text=True)
+            )
+            self.assertFalse((run / "board.sqlite3").exists())
+            (scratch / "campaign").unlink()
+            with self.assertRaises(subprocess.CalledProcessError):
+                board(self.root, work, "where")
+            work.rmdir()
+            work.parent.rmdir()
+            scratch.rmdir()
+            self.assertEqual(
+                board(self.root, self.root, "--db", db, "thread", "1")["posts"], rows
+            )
+            board(
+                self.root,
+                self.root,
+                "--db",
+                db,
+                "--as",
+                "coordinator",
+                "reply",
+                "1",
+                "Follow-up",
+            )
+            html = subprocess.check_output(
+                [self.root / "agent-board", "--db", db, "serve", "--dump"],
+                cwd=self.root,
+                text=True,
+            )
+            self.assertIn(run.name, html)
+            self.assertIn("Follow-up", html)
         with self.assertRaises(subprocess.CalledProcessError):
             board(first / "bin", second, "read")
         # Isolate discovery even if a tracker exists above the fixture.

@@ -1,4 +1,5 @@
-// Offline counterpart of board_search.py. The live viewer uses /search.
+// Use the displayed feed for both live and offline search. Keep rules in sync
+// with board_search.py, which handles the CLI and the HTTP search endpoint.
 const termsOf = query => [...query.matchAll(
   /(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))/gi
 )].filter((term,i,all) => !(i && i < all.length-1 && term[0] === "AND"))
@@ -58,32 +59,63 @@ function cluster(text, words) {
   while (Math.min(...at) >= 0) {
     const start = Math.min(...at), end = Math.max(...at);
     if (end-start <= 80) return start;
+    // Python counts code points. indexOf and slice need UTF-16 offsets.
+    let first = end;
+    for (let n=0; n<80 && first>0; n++) {
+      const unit = text.charCodeAt(--first);
+      if (unit >= 0xdc00 && unit <= 0xdfff && first>0 &&
+          text.codePointAt(first-1) > 0xffff) first--;
+    }
+    if (start >= first) return start;
     for (let i=0; i<at.length; i++)
-      if (at[i] < end-80) at[i] = text.indexOf(words[i],end-80);
+      if (at[i] < first) at[i] = text.indexOf(words[i],first);
   }
   return -1;
 }
-function offlineSearch(posts, issues, query, allowed) {
+function searchBoard(posts, issues, query, allowed, cache = {}) {
   const terms = termsOf(query), alternatives = new Map();
-  const textOf = p => p.index.text + "\n" + (issues.get(p.root)?.labels.join("\n").toLowerCase() || "");
+  const tokens = new Map(), empty = Object.create(null);
+  function whole(text,word) {
+    if (!tokens.has(word)) tokens.set(word, /^[a-z0-9]+$/.test(word)
+      ? new RegExp("(^|[^a-z0-9])" + word + "($|[^a-z0-9])") : null);
+    return tokens.get(word)?.test(text);
+  }
+  function textOf(p) {
+    const labels = issues.get(p.root)?.labels;
+    if (!labels?.length) return p.index.text;
+    // Issue updates replace the labels array, including for older replies.
+    if (p.index.labels !== labels) {
+      p.index.labels = labels;
+      p.index.labeled = p.index.text + "\n" + labels.join("\n").toLowerCase();
+    }
+    return p.index.labeled;
+  }
+  function matchesField(p,issue,field,value) {
+    switch (field) {
+      case "from": return p.author === value;
+      case "to": return p.recipients?.includes(value);
+      case "topic": return p.topic.toLowerCase() === value;
+      case "id": return String(p.id) === value || (p.id===p.root && issue?.source_id?.toLowerCase()===value);
+      case "thread": return String(p.root) === value || issue?.source_id?.toLowerCase()===value;
+      case "has": return value==="progress" && p.progress || value==="ping" && p.recipients?.length || value==="issue" && issue;
+      case "status": return issue?.status === value ||
+        (value === "ready" || value === "blocked") && statuses(issue,issues).includes(value);
+      case "type": return issue?.issue_type === value;
+      case "priority": return issue && String(issue.priority) === value;
+      case "label": return issue?.labels.some(s => s.toLowerCase() === value);
+    }
+  }
   function rank(p) {
     const issue = issues.get(p.root), text = textOf(p);
     const source = issue?.source_id?.toLowerCase(), isRoot = p.root===p.id;
-    const attrs = {
-      from:[p.author], to:p.recipients,
-      topic:[p.topic.toLowerCase()], id:[String(p.id),isRoot && source], thread:[String(p.root), source],
-      has:[p.progress && "progress", p.recipients?.length && "ping", issue && "issue"],
-      status:statuses(issue, issues), type:issue && [issue.issue_type],
-      priority:issue && [String(issue.priority)], label:issue?.labels.map(s => s.toLowerCase())
-    };
-    const words = [], fixes = Object.create(null);
-    let own = 0;
+    const words = [];
+    let own = 0, fixes = empty;
     for (const [,neg,field,quote,bare] of terms) {
       let value = quote || bare, found;
       if (!value) continue;
       if (field) {
         if (field === "thread" || field === "id") value = value.replace(/^#/,"");
-        found = attrs[field]?.includes(value);
+        found = matchesField(p,issue,field,value);
       } else if (/^#\d+$/.test(value)) {
         const key = value.slice(1);
         own += !quote && key === String(p.id);
@@ -97,16 +129,24 @@ function offlineSearch(posts, issues, query, allowed) {
         found = text.includes(value);
         if (!found && !neg && bare) {
           const fix = alternatives.get(bare)?.find(w => text.includes(w));
-          if (fix) { fixes[bare] = value = fix; found = true; }
+          if (fix) {
+            if (fixes===empty) fixes = Object.create(null);
+            fixes[bare] = value = fix;
+            found = true;
+          }
         }
         if (!neg) words.push(value);
       }
       if (!!neg === !!found) return;
     }
-    const tokens = new Set(words.length ? wordsOf(text) : []);
-    const score = [own, -Object.keys(fixes).length, words.length > 1 && text.includes(words.join(" ")),
-      words.filter(w => tokens.has(w)).length, words.length > 1 && cluster(text,words) >= 0,
-      words.filter(w => p.index.header.includes(w)).length, p.id];
+    let exact = 0, title = 0;
+    for (const word of words) {
+      if (whole(text,word)) exact++;
+      if (p.index.header.includes(word)) title++;
+    }
+    const score = [own, fixes===empty ? 0 : -Object.keys(fixes).length,
+      words.length > 1 && text.includes(words.join(" ")), exact,
+      words.length > 1 && cluster(text,words) >= 0, title, p.id];
     return {id:p.id, score, fixes};
   }
   function match() {
@@ -124,8 +164,11 @@ function offlineSearch(posts, issues, query, allowed) {
   const eligible = terms.filter(([,neg,field,,w]) =>
     !neg && !field && w && /^[a-z]{5,32}$/.test(w) && !/^[a-f]+$/.test(w));
   if (exact.length || !eligible.length) return exact;
-  const vocab = new Set();
-  for (const p of posts) for (const w of wordsOf(textOf(p))) if (w.length >= 4) vocab.add(w);
+  if (!cache.vocab) {
+    cache.vocab = new Set();
+    for (const p of posts) for (const w of wordsOf(textOf(p))) if (w.length >= 4) cache.vocab.add(w);
+  }
+  const vocab = cache.vocab;
   for (const [,,,,w] of eligible) {
     if (!vocab.has(w)) alternatives.set(w, [...vocab].filter(s =>
       /^[a-z]+$/.test(s) && !/^[a-f]+$/.test(s) && oneEdit(w,s)).sort());

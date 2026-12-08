@@ -28,6 +28,8 @@ class BoardViewerTests(unittest.TestCase):
                     "prepare",
                     "--name",
                     "parser-bug-fixes",
+                    "--project-root",
+                    tmp.name,
                     "--root",
                     tmp.name,
                     "--agents",
@@ -39,7 +41,13 @@ class BoardViewerTests(unittest.TestCase):
             ).strip()
         )
         self.viewer = [sys.executable, self.run_dir / "serve_board.py"]
-        self.db = self.run_dir / "board.sqlite3"
+        state = json.loads(
+            subprocess.check_output(
+                [sys.executable, self.run_dir / "swarm.py", "status"]
+            )
+        )
+        self.assertEqual(state["name"], "parser-bug-fixes")
+        self.db = Path(state["db"])
 
     def post(self, *args, text="message"):
         subprocess.run(
@@ -67,7 +75,7 @@ class BoardViewerTests(unittest.TestCase):
                 return data["posts"]
 
         self.assertEqual(read(0), [])
-        self.assertFalse(self.db.exists())
+        self.assertEqual(self.db.stat().st_size, 0)
         self.post("--as", "a", "--topic", "old")
         with closing(sqlite3.connect(self.db)) as reader:
             # Keep an older snapshot open while new commits reside in the WAL.
@@ -139,7 +147,7 @@ class BoardViewerTests(unittest.TestCase):
             [*self.viewer, self.db, "--archive", "--dump"], timeout=5
         )
         self.assertIn(b"<!doctype html>", html)
-        self.assertFalse(self.db.with_name("board.sqlite3-wal").exists())
+        self.assertFalse(self.db.with_suffix(".sqlite3-wal").exists())
 
     def test_legacy_board(self):
         with closing(sqlite3.connect(self.db)) as db:
@@ -231,4 +239,4 @@ class BoardViewerTests(unittest.TestCase):
                 self.post("--as", "a", "--topic", "test", "--progress", *fields)
         with self.assertRaises(subprocess.CalledProcessError):
             self.post("--as", "a", "--topic", "test", "--minimize", "x")
-        self.assertFalse(self.db.exists())
+        self.assertEqual(self.db.stat().st_size, 0)

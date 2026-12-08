@@ -276,50 +276,29 @@ class BrowserTests(unittest.TestCase):
             b.expect("$('#post-15.selected .mention')?.textContent==='@w02'")
             b.open(live + "#post=11&q=cache+scorebaord")
             b.expect(marks)
-            b.js("""
-                const fetchNow = window.fetch;
-                window.fetch = async (path,...args) => {
-                  const res = await fetchNow(path,...args);
-                  if (path.startsWith('search?')) {
-                    await new Promise(resolve => setTimeout(resolve,2600));
-                  }
-                  return res;
-                };
-                document.addEventListener('normal-fetch',()=>window.fetch=fetchNow,{once:true});
-            """)
             add("reply", "11", "**cache** scoreboard")
             b.expect("$('#post-16 strong mark')?.textContent==='cache'")
-            b.js("document.dispatchEvent(new Event('normal-fetch'))")
             b.open(live + "#view=feed")
             b.expect("$('#post-16 .reply')")
-            # Delay just the first search. Polling continues while the reader
-            # has selected a page and the search is still in flight.
-            hold_search = """
-                const original = window.fetch;
-                window.fetch = (path,...args) => {
-                  const request=original(path,...args);
-                  if (!path.startsWith('search?')) return request;
-                  window.fetch=original;
-                  return new Promise(resolve => {
-                    document.addEventListener('resume-search',()=>resolve(request),{once:true});
-                  });
-                };
-            """
-            b.js(
-                hold_search
-                + """
-                $('#post-16 .reply').focus();
+            # Live searches use the displayed feed, without a request per key.
+            # A new post must also invalidate that feed's typo vocabulary.
+            b.js("""
+                $('#search').focus();
                 $('#search').value='anchovy';
                 $('#search').dispatchEvent(new Event('input'));
-            """
-            )
-            b.expect(
-                "$('#results').textContent==='Searching…' && $('#tab-issues').href.includes('q=anchovy')"
-            )
+                $('#search').value='anchvoy';
+                $('#search').dispatchEvent(new Event('input'));
+            """)
+            b.expect("$('#results').textContent.startsWith('0 posts')")
             add("issue", "create", "Anchovy")
-            b.expect("!$('#updates').hidden")
-            b.js("document.dispatchEvent(new Event('resume-search'))")
-            b.expect("$('#results').textContent.startsWith('1 post') && $('#post-17')")
+            b.expect(
+                "$('#results').textContent.includes('anchvoy → anchovy') && $('#post-17')"
+            )
+            self.assertFalse(
+                b.js(
+                    "return performance.getEntriesByType('resource').some(r=>r.name.includes('/search?'))"
+                )
+            )
             source = path / "beads.db"
             with contextlib.closing(sqlite3.connect(source)) as db:
                 db.executescript("""
@@ -361,12 +340,8 @@ class BrowserTests(unittest.TestCase):
             b.expect(
                 "$('#post-11 .reply') && !$('#messages').hasAttribute('aria-busy')"
             )
-            b.js(hold_search + "document.activeElement.blur();window.scrollTo(0,0)")
+            b.js("$('#post-11 .reply').focus({preventScroll:true})")
             add("post", "--title", "Next", "Another cache result")
-            b.expect("$('#messages').hasAttribute('aria-busy')")
-            b.js(
-                "$('#post-11 .reply').focus({preventScroll:true});document.dispatchEvent(new Event('resume-search'))"
-            )
             b.expect(
                 "!$('#updates').hidden && document.activeElement===$('#post-11 .reply')"
             )

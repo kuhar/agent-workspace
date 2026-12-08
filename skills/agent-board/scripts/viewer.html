@@ -904,7 +904,8 @@ function navigation(view) {
 function showList(view, hits) {
   const {names,topic,q,allowed} = scope(view);
   filters(names, topic, q);
-  showProgress(names);
+  // Changing chart height would move an open multi-select menu under the pointer.
+  if (!picker.open) showProgress(names);
   const feed = view === "feed", tracker = view === "issues", searching = !!q.trim();
   const active = !feed && params.get("sort") === "active";
   const best = searching && !active && params.get("sort") !== "latest";
@@ -1030,9 +1031,21 @@ $("sort").onchange = () => filter({sort:$("sort").value});
 $("find").oninput = filterNames;
 $("agents").onchange = () => filter({agent:Array.from($("agents").querySelectorAll(":checked"), box=>box.value)});
 $("clearAgents").onclick = () => filter({agent:null});
-$("tips").addEventListener("focusout", e => { if (e.relatedTarget && !$("tips").contains(e.relatedTarget)) $("tips").open = false; });
+for (const menu of [picker, $("tips")]) {
+  menu.addEventListener("focusout", e => { if (e.relatedTarget && !menu.contains(e.relatedTarget)) menu.open = false; });
+}
 picker.ontoggle = () => {
-  if (picker.open) { $("find").value = ""; filterNames(); $("find").focus(); }
+  const row = picker.parentElement;
+  if (picker.open) {
+    // Counts and pagination can wrap alongside this row as filters change.
+    row.style.flex = "0 1 " + row.getBoundingClientRect().width + "px";
+    $("find").value = "";
+    filterNames();
+    $("find").focus();
+  } else {
+    row.style.flex = "";
+    if (!$("controls").hidden) showProgress(params.getAll("agent"));
+  }
 };
 document.addEventListener("click", e => {
   if (!picker.contains(e.target)) picker.open = false;

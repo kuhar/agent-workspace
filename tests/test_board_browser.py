@@ -150,7 +150,7 @@ class BrowserTests(unittest.TestCase):
             return json.loads(subprocess.check_output([cli, *args], cwd=path))
 
         db = call("init", path)["db"]
-        call("--as", "peer", "issue", "create", "Repair")
+        call("--as", "alex", "issue", "create", "Repair", "-d", "@user Review")
         call("--as", "peer", "report", "before", "fixed=2", "time_ms=4")
         call("--as", "peer", "report", "after", "fixed=3", "time_ms=2")
         with (
@@ -182,6 +182,24 @@ class BrowserTests(unittest.TestCase):
             b.expect("$('#tips').open")
             b.js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
             b.expect("!$('#tips').open && document.activeElement===$('#tips summary')")
+            b.send(
+                "WebDriver:SetWindowRect", {"width": 768, "height": 900, "x": 0, "y": 0}
+            )
+            b.js("$('#chosen').click()")
+            b.expect("document.activeElement === $('#find')")
+            self.assertTrue(
+                b.js("""
+                const [first,second]=document.querySelectorAll('#agents input');
+                const start=second.getBoundingClientRect();
+                first.click();
+                const end=second.getBoundingClientRect();
+                return Math.abs(start.left-end.left)<1 && Math.abs(start.top-end.top)<1;
+            """)
+            )
+            b.js("$('#chosen').click()")
+            b.expect("$('#progress').hidden")
+            b.js("$('#reset').click()")
+            b.expect("!$('#progress').hidden")
             # A later import can add old posts to an open board. Update even
             # the displayed timestamps of earlier posts, in local time.
             with contextlib.closing(sqlite3.connect(db)) as con, con:

@@ -16,7 +16,8 @@ SKILLS = Path(__file__).resolve().parents[1] / "skills"
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        # A developer may point TMPDIR inside a checkout or private swarm.
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.board = self.root / "board"
@@ -46,6 +47,11 @@ class WorkspaceTests(unittest.TestCase):
         result = self.call("init", cwd=work)
         self.assertEqual(Path(result["run"]), self.db)
         self.assertEqual(self.call("init"), result)
+        fake = self.repo / "local-swarm.fixture"
+        fake.mkdir(mode=0o700)
+        (fake / "window.json").write_text("{}")
+        (fake / "board.py").touch()
+        self.assertEqual(self.call("where", cwd=fake), result)
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o700)
         self.call(
             "--as", "worker", "issue", "create", "Durable", "--status", "in_progress"
@@ -74,7 +80,34 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(Path(self.call("where", cwd=worker)["run"]), run)
         with self.assertRaises(subprocess.CalledProcessError):
             self.call("init", cwd=worker)
-        self.call("--as", "w01", "issue", "create", "Private", cwd=worker)
+        subprocess.run(["git", "init", "-q", worker], check=True)
+        env = {**os.environ, "BOARD_ACTOR": "outside"}
+        subprocess.run(
+            [self.board, "issue", "create", "Private"],
+            cwd=worker,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        self.assertEqual(self.call("feed", cwd=worker)["posts"][0]["author"], "w01")
+        campaign = json.loads(
+            subprocess.check_output(
+                [
+                    run / "bin/board",
+                    "--as",
+                    "coordinator",
+                    "issue",
+                    "create",
+                    "Campaign",
+                    "--silent",
+                ],
+                cwd=self.repo,
+            )
+        )
+        self.assertEqual(
+            self.call("issue", "show", str(campaign), cwd=worker)[0]["title"],
+            "Campaign",
+        )
         self.assertEqual([p["topic"] for p in self.call("feed")["posts"]], ["Durable"])
 
     def test_refuses_untrusted_or_incomplete_board(self):
@@ -86,18 +119,28 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.call("where")
         self.db.rmdir()
-        self.call("init")
+        self.assertEqual(Path(self.call("init", self.workspace)["run"]), self.db)
+        target = self.root / "other.sqlite3"
+        target.touch()
+        link = self.db / "board.sqlite3"
+        link.symlink_to(target)
+        for args in (["read"], ["serve"], ["serve", "--dump"]):
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.call(*args)
+            self.assertIn(b"linked board", caught.exception.stderr)
+        link.unlink()
         self.db.chmod(0o755)
         with self.assertRaises(subprocess.CalledProcessError):
             self.call("read")
 
     def test_workspace_broadcast_and_web(self):
-        self.call("init")
+        self.assertEqual(Path(self.call("init", self.workspace)["run"]), self.db)
+        self.assertEqual(Path(self.call("where")["run"]), self.db)
         src = self.root / "beads.db"
         with closing(sqlite3.connect(src)) as db:
             db.executescript("""
                 CREATE TABLE issues(id,title,status,priority,issue_type,created_at,created_by);
-                INSERT INTO issues VALUES ('old-x','Old','open',2,'bug','2026-01-01','a previous author');
+                INSERT INTO issues VALUES ('old-x','Old','open',2,'bug','2026-01-01','former-author');
             """)
         self.call("issue", "import", src)
         self.call("--as", "peer", "post", "--title", "Hello", "Local")

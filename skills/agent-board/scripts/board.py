@@ -44,8 +44,13 @@ def outside_git(path):
 
 
 def swarm_at(path):
+    # A checkout may itself contain directories named like a swarm. Only a
+    # run outside all Git worktrees can override workspace discovery.
+    path = outside_git(path)
     for p in (path, *path.parents):
-        if p.name.startswith("local-swarm.") and (p / "window.json").is_file():
+        if p.name.startswith("local-swarm."):
+            if not (p / "window.json").is_file() or not (p / "board.py").is_file():
+                raise ValueError(f"incomplete swarm board: {p}")
             return private(p)
     return None
 
@@ -349,7 +354,7 @@ def worker(run):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Private local board. Worker directories supply your name. Override with --as NAME or BOARD_ACTOR.",
+        description="Private local board. Use --as NAME, your worker directory, or BOARD_ACTOR in that order.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples (body argument or stdin)
   post --title Plans 'Try tiles'
@@ -363,9 +368,7 @@ def main():
   issue update 12 --status in_progress
   issue close 12 --reason 'Verified in #17'""",
     )
-    parser.add_argument(
-        "--as", "--agent", dest="author", default=os.environ.get("BOARD_ACTOR")
-    )
+    parser.add_argument("--as", "--agent", dest="author")
     commands = parser.add_subparsers(dest="cmd", required=True)
     init = commands.add_parser("init", help="create a private .agent-board outside Git")
     init.add_argument(
@@ -502,7 +505,7 @@ def main():
             serve_board.main(extra, discover=run_path)
             return None
         run = run_path()
-        a.author = a.author or worker(run)
+        a.author = a.author or worker(run) or os.environ.get("BOARD_ACTOR")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     if a.cmd in ("issue", "bug", "br"):

@@ -47,6 +47,11 @@ def prepare(args):
         raise SystemExit(
             "install the agent-board skill beside local-swarm before preparing a run"
         )
+    sys.path.insert(0, str(board_dir))
+    from board import outside_git
+
+    if outside_git(root) != root:
+        raise SystemExit("--root must be outside Git checkouts")
     run = Path(tempfile.mkdtemp(prefix="local-swarm.", dir=root))
     shutil.copyfile(HERE / "swarm.py", run / "swarm.py")
     for name in files:

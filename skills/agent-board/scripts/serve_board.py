@@ -36,6 +36,8 @@ def board_name(db):
 
 
 def updates(db, after, archive, name, limit=BATCH):
+    if db.is_symlink():
+        raise sqlite3.OperationalError("refusing a linked board database")
     data = {"name": name, "archive": archive, "posts": [], "more": False}
     if db.parent.name == ".agent-board":
         data["workspace"] = True
@@ -252,6 +254,8 @@ def main(argv=None, *, discover=None):
     args = parser.parse_args(argv)
     path = discover() if discover else args.board.expanduser().resolve()
     db = path / "board.sqlite3" if path.is_dir() else path
+    if db.is_symlink():
+        parser.error("refusing a linked board database")
     if not db.is_file() and not metadata(path).is_file():
         parser.error(f"no board at {db}. Specify a run directory or SQLite file")
     wal = db.with_name(db.name + "-wal")
@@ -269,7 +273,6 @@ def main(argv=None, *, discover=None):
             (db.parent / "board.py").is_file()
             or (db.parent.name == ".agent-board" and metadata(db.parent).is_file())
         )
-        or db.is_symlink()
     ):
         parser.error(
             "--write needs a live board and cannot be combined with --dump or --archive"

@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 from graphlib import CycleError, TopologicalSorter
+from itertools import islice
 from pathlib import Path
 
 from board_model import (
@@ -22,11 +23,14 @@ from board_model import (
     status_matches,
     type_name,
     validate,
+    with_children,
 )
 from board_search import results, search
 
 SCOPES = ("bug", *sorted(SPECIAL))
 COMMANDS = ("issue", "br", *SCOPES)
+LIST_STATUSES = (*STATUSES, "blocked", "ready")
+DEFAULT_LIMIT = 100
 
 
 def update_fields(**fields):
@@ -76,6 +80,26 @@ def arguments(commands):
     common.add_argument("--actor", "--as", dest="author", default=argparse.SUPPRESS)
     common.add_argument(
         "--json", action="store_true", help="compact JSON (the default)"
+    )
+    listing = commands.add_parser(
+        "threads",
+        parents=[common],
+        help="list current threads of any type, latest activity first",
+    )
+    listing.add_argument("-t", "--type", action="append", help="any of these types")
+    listing.add_argument("-l", "--label", action="append", help="require every label")
+    listing.add_argument("-s", "--status", help=", ".join(LIST_STATUSES))
+    listing.add_argument(
+        "-a", "--all", action="store_true", help="include closed threads"
+    )
+    listing.add_argument(
+        "--limit", type=int, default=DEFAULT_LIMIT, help="1-500 threads (default 100)"
+    )
+    listing.add_argument(
+        "--offset", type=int, default=0, help="next_offset from the previous page"
+    )
+    listing.add_argument(
+        "--through", type=int, help="post ID returned on the first page"
     )
     parser = commands.add_parser(
         "issue",
@@ -155,8 +179,7 @@ def arguments(commands):
                 "-s",
                 "--status",
                 type=lambda s: s.replace("-", "_"),
-                choices=STATUSES
-                + (("blocked", "ready") if name in ("list", "search") else ()),
+                choices=LIST_STATUSES if name in ("list", "search") else STATUSES,
             )
         if name in ("update", "close", "reopen", "show"):
             cmd.add_argument("id", type=issue_id)
@@ -236,13 +259,16 @@ def normalize(a):
     a.cmd = "issue"
 
 
-def current(db):
+def current(db, through=2**63 - 1):
     columns = {r["name"] for r in db.execute("PRAGMA table_info(posts)")}
     field = "issue" if "issue" in columns else "NULL"
-    rows = db.execute(f"""
+    rows = db.execute(
+        f"""
         SELECT root, {field}, topic FROM posts WHERE id IN
-          (SELECT max(id) FROM posts WHERE root=id OR {field} IS NOT NULL GROUP BY root)
-        ORDER BY root""")
+          (SELECT max(id) FROM posts WHERE id<=? AND (root=id OR {field} IS NOT NULL) GROUP BY root)
+        ORDER BY root""",
+        (through,),
+    )
     items = {}
     for i, raw, topic in rows:
         state = decode_state(raw) if raw else initial(topic)
@@ -350,6 +376,83 @@ def detail(issues, thread):
     }
 
 
+def matching(issues, status, include_closed, tags):
+    required = {s.lower() for s in labels(tags)}
+    for i, state in issues.items():
+        if status:
+            if not status_matches(state, issues, status):
+                continue
+        elif not include_closed and state["status"] == "closed":
+            continue
+        if required and not required.issubset(s.lower() for s in state["labels"]):
+            continue
+        yield i
+
+
+def thread_page(
+    db,
+    *,
+    types=(),
+    tags=(),
+    status=None,
+    include_closed=False,
+    limit=DEFAULT_LIMIT,
+    offset=0,
+    through=None,
+):
+    """List current state at a feed cursor. No post bodies or history are loaded."""
+    types = {type_name(t) for t in types}
+    if status is not None:
+        status = status.replace("-", "_")
+        if status not in LIST_STATUSES:
+            raise ValueError("unknown status")
+    if not 1 <= limit <= 500 or not 0 <= offset < 2**63:
+        raise ValueError("expected limit 1-500 and a nonnegative offset")
+    if offset and through is None:
+        raise ValueError("use through from the first page with a nonzero offset")
+    # A prepared, empty board may not have a database yet. All later reads
+    # are bounded by the same ID, including blockers and parent relationships.
+    last = (
+        db.execute("SELECT coalesce(max(id),0) FROM posts").fetchone()[0] if db else 0
+    )
+    if through is None:
+        through = last
+    if not 0 <= through <= last:
+        raise ValueError("through is outside the board history")
+    rows, total = [], 0
+    if through:
+        issues = with_children(current(db, through))
+        allowed = {
+            i
+            for i in matching(issues, status, include_closed, tags)
+            if not types or issues[i]["issue_type"] in types
+        }
+        total = len(allowed)
+        if offset < total:
+            activity = db.execute(
+                """
+                SELECT p.id, p.author, p.topic, t.last_id
+                FROM (SELECT root,max(id) AS last_id FROM posts WHERE id<=? GROUP BY root) AS t
+                JOIN posts AS p ON p.id=t.root ORDER BY t.last_id DESC""",
+                (through,),
+            )
+            matches = (r for r in activity if r["id"] in allowed)
+            rows = [
+                {**summary(issues, r), "last_id": r["last_id"]}
+                for r in islice(matches, offset, offset + limit)
+            ]
+    end = offset + limit
+    return {
+        "threads": rows,
+        "total": total,
+        "through": through,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": end if end < total else None,
+        "has_more": end < total,
+    }
+
+
 def inspect(posts, a, issues=None):
     if issues is None:
         issues = states(posts)
@@ -379,17 +482,9 @@ def inspect(posts, a, issues=None):
         raise ValueError("negative limit or offset")
     query = getattr(a, "text", "")
     allowed = set()
-    requested_labels = {s.lower() for s in labels(a.label)}
-    for i, issue in issues.items():
+    for i in matching(issues, a.status, a.action != "list" or a.all, a.label):
+        issue = issues[i]
         if a.action == "ready" and not status_matches(issue, issues, "ready"):
-            continue
-        if (
-            a.action == "list"
-            and not (a.status or a.all)
-            and issue["status"] == "closed"
-        ):
-            continue
-        if a.status and not status_matches(issue, issues, a.status):
             continue
         if a.priority is not None and a.priority != issue["priority"]:
             continue
@@ -400,10 +495,6 @@ def inspect(posts, a, issues=None):
         if (
             a.title_contains
             and a.title_contains.lower() not in roots[i]["topic"].lower()
-        ):
-            continue
-        if requested_labels and not requested_labels.issubset(
-            s.lower() for s in issue["labels"]
         ):
             continue
         allowed.add(i)

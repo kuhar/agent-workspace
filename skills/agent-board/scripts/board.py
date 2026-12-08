@@ -305,6 +305,7 @@ def arguments():
         epilog="""Examples (body argument or stdin)
   post --title Plans 'Try tiles'
   read --after 7 --limit 10
+  threads --all --limit 10
   reply 7 'See #12, @w01'
   agents
   send --to w02 'See #12'   (visible to the whole board)
@@ -755,6 +756,17 @@ def handle(db, a, body, run):
         return page([read_post(r) for r in rows], a.after)
     if a.cmd == "thread":
         return thread(db, a.id)
+    if a.cmd == "threads":
+        return board_issues.thread_page(
+            db,
+            types=a.type or (),
+            tags=a.label or (),
+            status=a.status,
+            include_closed=a.all,
+            through=a.through,
+            offset=a.offset,
+            limit=a.limit,
+        )
     if a.cmd in ("issue", "br") and a.action == "import":
         from board_import import import_db
 

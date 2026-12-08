@@ -16,7 +16,7 @@ from urllib.parse import parse_qs
 
 import board_store as store
 from board import MENTIONS, connect, post, read_post, thread
-from board_issues import update_fields
+from board_issues import thread_page, update_fields
 from board_model import VIEWS, in_view, initial, states, status_matches, type_name
 from board_search import Index, ranked
 
@@ -41,6 +41,21 @@ def board_name(db, run):
     return db.parent.parent.name if db.parent.name == "harness" else db.parent.name
 
 
+def prepared_empty(db, run):
+    return metadata(run).is_file() and (
+        (db.name == store.LEGACY and not db.exists())
+        or (db.is_file() and not db.stat().st_size)
+    )
+
+
+def read_board(db, archive):
+    # Fresh snapshots let writers checkpoint and make WAL commits visible.
+    uri = db.as_uri() + "?mode=ro" + ("&immutable=1" if archive else "")
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    return closing(conn)
+
+
 def updates(db, after, archive, name, limit=BATCH, *, run=None):
     if db.is_symlink():
         raise sqlite3.OperationalError("refusing a linked board database")
@@ -57,20 +72,9 @@ def updates(db, after, archive, name, limit=BATCH, *, run=None):
         and not (run / "window.json").is_file()
     ):
         data["workspace"] = True
-    if (
-        not after
-        and metadata(run).is_file()
-        and (
-            (db.name == store.LEGACY and not db.exists())
-            or db.is_file()
-            and not db.stat().st_size
-        )
-    ):
+    if not after and prepared_empty(db, run):
         return data  # Prepared, no posts yet.
-    # Open fresh snapshots so writers can checkpoint and WAL commits are visible.
-    uri = db.as_uri() + "?mode=ro" + ("&immutable=1" if archive else "")
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
-        conn.row_factory = sqlite3.Row
+    with read_board(db, archive) as conn:
         rows = conn.execute(
             "SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", (after, limit)
         ).fetchall()
@@ -124,6 +128,27 @@ def matches(index_at, args):
     }
     hits = ranked(index, query, allowed, args.get("agent"))
     return [[p["id"], fixes] for _, p, fixes in hits]
+
+
+def thread_list(db, run, archive, query):
+    args = parse_qs(query, keep_blank_values=True)
+    options = {"types": args.pop("type", ()), "tags": args.pop("label", ())}
+    for key, values in args.items():
+        if len(values) != 1:
+            raise ValueError(f"duplicate {key}")
+        value = values[0]
+        if key in ("limit", "offset", "through"):
+            options[key] = int(value)
+        elif key == "status":
+            options[key] = value
+        elif key == "all" and value in ("0", "1"):
+            options["include_closed"] = value == "1"
+        else:
+            raise ValueError(f"invalid thread list option: {key}")
+    if prepared_empty(db, run):
+        return thread_page(None, **options)
+    with read_board(db, archive) as conn:
+        return thread_page(conn, **options)
 
 
 def write_request(db, run, action, data):
@@ -227,15 +252,18 @@ def serve(db, port, archive, name, write, run):
                 return
             if path == prefix:
                 self.respond("text/html", page)
-            elif path == prefix + "thread":
+            elif path in (prefix + "thread", prefix + "threads"):
                 try:
-                    i = int(parse_qs(query).get("id", [""])[0])
-                    if not 0 < i < 2**63 or db.is_symlink():
-                        raise ValueError("invalid post or board")
-                    uri = db.as_uri() + "?mode=ro" + ("&immutable=1" if archive else "")
-                    with closing(sqlite3.connect(uri, uri=True)) as conn:
-                        conn.row_factory = sqlite3.Row
-                        data = thread(conn, i)
+                    if db.is_symlink():
+                        raise ValueError("invalid board")
+                    if path == prefix + "threads":
+                        data = thread_list(db, run, archive, query)
+                    else:
+                        i = int(parse_qs(query).get("id", [""])[0])
+                        if not 0 < i < 2**63:
+                            raise ValueError("invalid post")
+                        with read_board(db, archive) as conn:
+                            data = thread(conn, i)
                 except ValueError as exc:
                     self.respond(
                         "application/json", json.dumps({"error": str(exc)}), 400

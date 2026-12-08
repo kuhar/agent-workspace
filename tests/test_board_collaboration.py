@@ -470,6 +470,92 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.issue("update", one, "-s", "closed")
 
+    def test_thread_list_snapshot_and_http_parity(self):
+        url = self.start([*self.cli, "serve"]).stdout.readline().strip()
+        http = build_opener(ProxyHandler({}))
+
+        def web(**options):
+            with http.open(
+                url + "threads?" + urlencode(options, doseq=True), timeout=5
+            ) as resp:
+                return json.load(resp)
+
+        def cli(*args):
+            return self.call("threads", *args)
+
+        self.assertEqual(web()["through"], 0)
+        self.assertFalse((self.run_dir / "board.sqlite3").exists())
+        self.assertEqual(web(), cli("--json"))
+        kinds = ("discussion", "bug", "task", "chat", "submission", "pr", "audit")
+        for t in kinds:
+            revisions = (
+                ["--base", "a" * 40, "--head", "b" * 40, "--fixes", "2"]
+                if t == "pr"
+                else []
+            )
+            self.issue("create", t, "-t", t, "-l", "Build,CI", *revisions)
+        self.issue("dep", "add", 2, 3)
+        self.issue("close", 7)
+        self.call("--as", "w02", "reply", 4, "Latest activity")
+        expected = cli("--all")
+        self.assertEqual(web(all=1), expected)
+        self.assertEqual([t["id"] for t in expected["threads"]], [4, 7, 2, 6, 5, 3, 1])
+        for t in expected["threads"]:
+            detail = self.call("thread", t["id"])
+            self.assertEqual(t["last_id"], detail.pop("posts")[-1]["id"])
+            del detail["description"], detail["notes"]
+            self.assertEqual(t, {**detail, "last_id": t["last_id"]})
+        self.assertEqual(web()["total"], 6)
+        self.assertEqual(web(status="closed")["threads"][0]["issue_type"], "audit")
+        self.assertEqual(web(status="blocked")["threads"][0]["blocked_by"], [3])
+        self.assertEqual(web(label=["ci", "missing"])["total"], 0)
+        filters = cli("-t", "pr", "-t", "bug", "-l", "CI", "-l", "build")
+        self.assertEqual(web(type=["pr", "bug"], label=["CI", "build"]), filters)
+        self.assertEqual(filters["total"], 2)
+        self.assertEqual(self.issue("list", "--all")["total"], 3)
+
+        first = cli("--all", "--limit", 2)
+        through = first["through"]
+        self.issue("close", 3)
+        self.issue("update", 2, "-t", "task", "--remove-label", "CI")
+        self.issue("update", 6, "--head", "c" * 40)
+        self.issue("create", "New", "--parent", 2)
+        self.call("--as", "w02", "reply", 1, "Just arrived")
+        page, rows = first, list(first["threads"])
+        while page["has_more"]:
+            offset = page["next_offset"]
+            page = web(all=1, limit=2, through=through, offset=offset)
+            self.assertEqual(
+                page,
+                cli("--all", "--limit", 2, "--through", through, "--offset", offset),
+            )
+            rows.extend(page["threads"])
+        self.assertIsNone(page["next_offset"])
+        self.assertEqual(rows, expected["threads"])
+        self.assertEqual(web(through=through, status="blocked")["total"], 1)
+        self.assertEqual(web(status="blocked")["total"], 0)
+        self.assertEqual(web()["threads"][0]["id"], 1)
+        self.assertEqual(web(through=0)["threads"], [])
+        self.assertEqual(web(through=through, offset=99)["threads"], [])
+
+        for invalid in (
+            {"through": -1},
+            {"through": 999},
+            {"offset": 1},
+            {"offset": -1},
+            {"limit": 0},
+            {"limit": 501},
+            {"status": "invalid"},
+            {"type": ""},
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(HTTPError) as err:
+                    web(**invalid)
+                self.assertEqual(err.exception.code, 400)
+                err.exception.close()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    cli(*[arg for k, v in invalid.items() for arg in ("--" + k, v)])
+
     def test_reserved_work_types_on_import(self):
         src = self.run_dir.parent / "beads.db"
         with closing(sqlite3.connect(src)) as db, db:

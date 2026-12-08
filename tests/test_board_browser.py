@@ -153,6 +153,11 @@ class BrowserTests(unittest.TestCase):
         call("--as", "alex", "issue", "create", "Repair", "-d", "@user Review")
         call("--as", "peer", "report", "before", "fixed=2", "time_ms=4")
         call("--as", "peer", "report", "after", "fixed=3", "time_ms=2")
+        with contextlib.closing(sqlite3.connect(db)) as con, con:
+            con.executemany(
+                "INSERT INTO posts(author,topic,body,root) VALUES('peer','Trial','Results',?)",
+                [(n,) for n in range(4, 18)],
+            )
         with (
             browser() as b,
             run(
@@ -185,7 +190,9 @@ class BrowserTests(unittest.TestCase):
             b.send(
                 "WebDriver:SetWindowRect", {"width": 768, "height": 900, "x": 0, "y": 0}
             )
-            b.js("$('#chosen').click()")
+            b.js("location.hash='#view=threads'")
+            b.expect("document.querySelectorAll('.thread').length===17")
+            b.js("window.scrollTo(0,28); $('#chosen').click()")
             b.expect("document.activeElement === $('#find')")
             self.assertTrue(
                 b.js("""
@@ -193,7 +200,9 @@ class BrowserTests(unittest.TestCase):
                 const start=second.getBoundingClientRect();
                 first.click();
                 const end=second.getBoundingClientRect();
-                return Math.abs(start.left-end.left)<1 && Math.abs(start.top-end.top)<1;
+                return scrollY===28 && Math.abs(start.left-end.left)<1 &&
+                    Math.abs(start.top-end.top)<1 && document.elementFromPoint(
+                        start.x+start.width/2,start.y+start.height/2)===second;
             """)
             )
             b.js("$('#chosen').click()")
@@ -204,12 +213,12 @@ class BrowserTests(unittest.TestCase):
             # the displayed timestamps of earlier posts, in local time.
             with contextlib.closing(sqlite3.connect(db)) as con, con:
                 con.execute("""INSERT INTO posts(author,topic,body,root,timestamp)
-                     VALUES('peer','Older','Evidence',4,'2001-01-06T02:03:04Z')""")
+                     VALUES('peer','Older','Evidence',18,'2001-01-06T02:03:04Z')""")
             b.expect("$('time').textContent.length === 19")
-            b.js("location.hash='#post=4'")
-            b.expect("$('#post-4 time')")
+            b.js("location.hash='#post=18'")
+            b.expect("$('#post-18 time')")
             self.assertEqual(
-                b.js("return $('#post-4 time').textContent"),
+                b.js("return $('#post-18 time').textContent"),
                 time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(978746584)),
             )
 

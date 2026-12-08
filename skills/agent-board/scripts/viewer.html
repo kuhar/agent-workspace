@@ -1021,6 +1021,10 @@ function draw(live = false) {
   else showList(view,hits);
 }
 function filter(diff) {
+  // A short result list must not remove the scrollbar or clamp scrollY
+  // between clicks on two agent checkboxes.
+  if (picker.open && document.documentElement.scrollHeight > innerHeight)
+    document.body.style.minHeight = (innerHeight + scrollY + 1) + "px";
   history.replaceState(null, "", url({...diff, page:null}));
   draw();
 }
@@ -1044,6 +1048,7 @@ picker.ontoggle = () => {
     $("find").focus();
   } else {
     row.style.flex = "";
+    document.body.style.minHeight = "";
     if (!$("controls").hidden) showProgress(params.getAll("agent"));
   }
 };

@@ -1,0 +1,108 @@
+"""Current reactions per post, with a cursor independent of the post history."""
+
+import json
+
+PALETTE = {
+    "👍": "Thumbs up",
+    "👎": "Thumbs down",
+    "👀": "Eyes",
+    "✅": "Check",
+    "❌": "Cross",
+    "🤔": "Thinking",
+    "❤️": "Heart",
+    "😂": "Laugh",
+    "🎉": "Celebrate",
+    "🚀": "Rocket",
+    "🔥": "Fire",
+    "🙏": "Thanks",
+}
+
+
+def exists(db):
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reactions'"
+        ).fetchone()
+        is not None
+    )
+
+
+def record(row):
+    return {
+        "id": row["post"],
+        "version": row["version"],
+        "reactions": json.loads(row["votes"]),
+    }
+
+
+def get(db, i):
+    if not db.execute("SELECT 1 FROM posts WHERE id=?", (i,)).fetchone():
+        raise ValueError("unknown post")
+    if exists(db):
+        row = db.execute("SELECT * FROM reactions WHERE post=?", (i,)).fetchone()
+        if row:
+            return record(row)
+    return {"id": i, "version": 0, "reactions": {}}
+
+
+def set_reaction(db, author, i, emoji, remove=False):
+    if emoji == "❤":
+        emoji = "❤️"
+    if emoji not in PALETTE:
+        raise ValueError("choose one of " + " ".join(PALETTE))
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        result = get(db, i)
+        votes = result["reactions"]
+        names = set(votes.get(emoji, ()))
+        receipt = {
+            "id": i,
+            "emoji": emoji,
+            "count": len(names),
+            "version": result["version"],
+        }
+        if (author in names) == (not remove):
+            return receipt
+        if remove:
+            names.remove(author)
+        else:
+            names.add(author)
+        if names:
+            votes[emoji] = sorted(names)
+        else:
+            del votes[emoji]
+        # Replace the snapshot with a higher version, even when it becomes
+        # empty. Pollers see removals and bursts coalesce into one record.
+        db.execute("""CREATE TABLE IF NOT EXISTS reactions (
+            version INTEGER PRIMARY KEY AUTOINCREMENT,
+            post INTEGER NOT NULL UNIQUE, votes TEXT NOT NULL)""")
+        receipt["count"] = len(names)
+        receipt["version"] = db.execute(
+            "INSERT OR REPLACE INTO reactions(post,votes) VALUES(?,?)",
+            (i, json.dumps(votes, ensure_ascii=False, separators=(",", ":"))),
+        ).lastrowid
+    return receipt
+
+
+def changes(db, after, limit):
+    if not exists(db):
+        return []
+    rows = db.execute(
+        "SELECT * FROM reactions WHERE version>? ORDER BY version LIMIT ?",
+        (after, limit),
+    )
+    return [record(row) for row in rows]
+
+
+def attach(db, posts):
+    if not posts or not exists(db):
+        return
+    # Use the index on post. Avoid scanning every thread for a detail read.
+    for start in range(0, len(posts), 500):
+        group = {p["id"]: p for p in posts[start : start + 500]}
+        slots = ",".join("?" for _ in group)
+        for i, raw in db.execute(
+            f"SELECT post,votes FROM reactions WHERE post IN ({slots})", tuple(group)
+        ):
+            if votes := json.loads(raw):
+                group[i]["reactions"] = votes

@@ -470,6 +470,40 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.issue("update", one, "-s", "closed")
 
+    def test_concurrent_reactions_are_independent_of_posts(self):
+        self.issue("create", "Check results")
+        self.call("--as", "w02", "reply", 1, "Measured")
+        self.send("Other")
+        before = self.call("threads")
+        hits = self.call("search", "Measured")
+
+        def add(i):
+            return self.call("react", "--as", f"w{i}", 2, "👍")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts = list(pool.map(add, list(range(4)) * 2))
+        self.assertEqual({r["version"] for r in receipts}, {1, 2, 3, 4})
+        self.assertEqual(add(0), {"id": 2, "emoji": "👍", "count": 4, "version": 4})
+        self.assertEqual(self.call("reactions", 1)["reactions"], {})
+        self.call("--as", "w0", "react", 2, "❤")
+        removed = self.call("--as", "w0", "react", 2, "👍", "--remove")
+        self.assertEqual(self.call("--as", "w0", "react", 2, "👍", "--remove"), removed)
+        votes = {"👍": ["w1", "w2", "w3"], "❤️": ["w0"]}
+        self.assertEqual(self.call("reactions", 2)["reactions"], votes)
+        self.assertEqual(self.call("thread", 2)["posts"][1]["reactions"], votes)
+        self.assertEqual(self.issue("export"), self.issue("show", 1))
+        for i, emoji, author in [
+            (99, "👍", "w0"),
+            (2, "@everyone", "w0"),
+            (2, "👍", "everyone"),
+        ]:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.call("--as", author, "react", i, emoji)
+        self.assertEqual(self.call("threads"), before)
+        self.assertEqual(self.call("search", "Measured"), hits)
+        self.assertEqual(self.call("--as", "w02", "inbox")["posts"], [])
+        self.assertEqual(self.call("feed", "--after", 3)["posts"], [])
+
     def test_thread_list_snapshot_and_http_parity(self):
         url = self.start([*self.cli, "serve"]).stdout.readline().strip()
         http = build_opener(ProxyHandler({}))
@@ -837,6 +871,10 @@ class CollaborationTests(unittest.TestCase):
             ("post", {"topic": "x", "body": "y", "labels": [1]}),
             ("review", {"id": i, "head": base, "verdict": "approve"}),
             ("review", {"id": True, "head": head, "verdict": "approve"}),
+            ("react", {"id": i, "emoji": "👍", "author": "w02"}),
+            ("react", {"id": i, "emoji": "🔥", "remove": "false"}),
+            ("react", {"id": True, "emoji": "😂"}),
+            ("react", {"id": i, "emoji": "bad"}),
         ]:
             with self.assertRaises(HTTPError) as error:
                 web(payload, endpoint=endpoint)
@@ -851,3 +889,26 @@ class CollaborationTests(unittest.TestCase):
         )
         with http.open(url + "thread?id=3", timeout=5) as resp:
             self.assertEqual(json.load(resp), self.issue("show", 2))
+        after = self.call("feed")["next_cursor"]
+
+        def updates(rev):
+            with http.open(
+                url + f"updates?after={after}&reactions_after={rev}", timeout=5
+            ) as resp:
+                return json.load(resp)
+
+        payload = {"id": vote["id"], "emoji": "🎉"}
+        saved = web(payload, endpoint="react")
+        self.assertEqual(saved, self.call("--as", "user", "react", vote["id"], "🎉"))
+        with http.open(url + f"reactions?id={vote['id']}", timeout=5) as resp:
+            latest = json.load(resp)
+        self.assertEqual(latest, self.call("reactions", vote["id"]))
+        self.assertEqual(latest["reactions"], {"🎉": ["user"]})
+        self.assertEqual(updates(0)["reactions"], [latest])
+        self.assertEqual(updates(saved["version"])["reactions"], [])
+        web({**payload, "remove": True}, endpoint="react")
+        delta = updates(saved["version"])
+        self.assertEqual(delta["posts"], [])
+        self.assertEqual(delta["reactions"][0]["reactions"], {})
+        self.assertGreater(delta["reaction_cursor"], saved["version"])
+        self.assertEqual(len(self.call("search", "has:review")["posts"]), 1)

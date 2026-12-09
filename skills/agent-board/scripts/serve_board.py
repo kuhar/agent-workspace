@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+import board_reactions
 import board_store as store
 from board import MENTIONS, connect, post, read_post, thread
 from board_issues import thread_page, update_fields
@@ -56,7 +57,7 @@ def read_board(db, archive):
     return closing(conn)
 
 
-def updates(db, after, archive, name, limit=BATCH, *, run=None):
+def updates(db, after, archive, name, limit=BATCH, *, run=None, reactions_after=None):
     if db.is_symlink():
         raise sqlite3.OperationalError("refusing a linked board database")
     run = run or db.parent
@@ -66,6 +67,8 @@ def updates(db, after, archive, name, limit=BATCH, *, run=None):
         "posts": [],
         "more": False,
     }
+    if reactions_after is not None:
+        data.update(reactions=[], reaction_cursor=reactions_after)
     if (
         run.name in store.DIRS
         or store.named(run)
@@ -75,10 +78,17 @@ def updates(db, after, archive, name, limit=BATCH, *, run=None):
     if not after and prepared_empty(db, run):
         return data  # Prepared, no posts yet.
     with read_board(db, archive) as conn:
+        conn.execute("BEGIN")
         rows = conn.execute(
             "SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", (after, limit)
         ).fetchall()
-    data.update(posts=[read_post(row) for row in rows], more=len(rows) == limit)
+        if reactions_after is not None:
+            changes = board_reactions.changes(conn, reactions_after, limit)
+            if changes:
+                data.update(reactions=changes, reaction_cursor=changes[-1]["version"])
+                data["more"] = len(changes) == limit
+    data["posts"] = [read_post(row) for row in rows]
+    data["more"] |= len(rows) == limit
     return data
 
 
@@ -93,6 +103,7 @@ def search_script():
 def document(snapshot=None):
     page = (HERE / "viewer.html").read_text(encoding="utf-8")
     page = page.replace("@SEARCH@", search_script())
+    page = page.replace("@PALETTE@", json.dumps(board_reactions.PALETTE))
     page = page.replace("@NONCE@", secrets.token_urlsafe(18))
     # Python's word characters include Unicode letters and numbers. JS \w
     # is ASCII even in Unicode mode, which can split quoted contractions.
@@ -183,6 +194,8 @@ def write_request(db, run, action, data):
         }
     elif action == "review":
         required, optional = {"id", "head", "verdict"}, {"body"}
+    elif action == "react":
+        required, optional = {"id", "emoji"}, {"remove"}
     else:
         raise ValueError("unknown action")
     if not required <= data.keys() <= required | optional:
@@ -192,6 +205,8 @@ def write_request(db, run, action, data):
             valid = type(v) is int and 0 < v < 2**63
         elif k == "priority":
             valid = type(v) is int
+        elif k == "remove":
+            valid = isinstance(v, bool)
         elif k in ("labels", "add_label", "remove_label"):
             valid = isinstance(v, list) and all(isinstance(s, str) for s in v)
         else:
@@ -200,6 +215,10 @@ def write_request(db, run, action, data):
             raise ValueError(f"invalid {k}")
     if "issue_type" in data:
         data["issue_type"] = type_name(data["issue_type"])
+    if action == "react":
+        return board_reactions.set_reaction(
+            db, "user", data["id"], data["emoji"], data.get("remove", False)
+        )
     if action == "post":
         if len(data.get("topic", "")) > 200:
             raise ValueError("topic too long")
@@ -252,7 +271,7 @@ def serve(db, port, archive, name, write, run):
                 return
             if path == prefix:
                 self.respond("text/html", page)
-            elif path in (prefix + "thread", prefix + "threads"):
+            elif path in (prefix + "thread", prefix + "threads", prefix + "reactions"):
                 try:
                     if db.is_symlink():
                         raise ValueError("invalid board")
@@ -263,7 +282,11 @@ def serve(db, port, archive, name, write, run):
                         if not 0 < i < 2**63:
                             raise ValueError("invalid post")
                         with read_board(db, archive) as conn:
-                            data = thread(conn, i)
+                            data = (
+                                board_reactions.get(conn, i)
+                                if path == prefix + "reactions"
+                                else thread(conn, i)
+                            )
                 except ValueError as exc:
                     self.respond(
                         "application/json", json.dumps({"error": str(exc)}), 400
@@ -275,14 +298,26 @@ def serve(db, port, archive, name, write, run):
                 self.respond("application/json", json.dumps(data))
             elif path == prefix + "updates":
                 try:
-                    after = int(parse_qs(query).get("after", ["0"])[0])
-                    if not 0 <= after < 2**63:
+                    args = parse_qs(query, keep_blank_values=True)
+                    after = int(args.get("after", ["0"])[0])
+                    rev = (
+                        int(args["reactions_after"][0])
+                        if "reactions_after" in args
+                        else None
+                    )
+                    if (
+                        not 0 <= after < 2**63
+                        or rev is not None
+                        and not 0 <= rev < 2**63
+                    ):
                         raise ValueError
                 except ValueError:
                     self.send_error(400)
                     return
                 try:
-                    data = updates(db, after, archive, name, run=run)
+                    data = updates(
+                        db, after, archive, name, run=run, reactions_after=rev
+                    )
                     data["write"] = write
                 except sqlite3.Error:
                     self.send_error(503, "Board unavailable")
@@ -316,6 +351,7 @@ def serve(db, port, archive, name, write, run):
                 "post",
                 "update",
                 "review",
+                "react",
             ):
                 self.send_error(404)
                 return
@@ -337,7 +373,11 @@ def serve(db, port, archive, name, write, run):
             except (OSError, sqlite3.Error):
                 self.send_error(503, "Board unavailable")
                 return
-            self.respond("application/json", json.dumps(result), 201)
+            self.respond(
+                "application/json",
+                json.dumps(result),
+                200 if action == "react" else 201,
+            )
 
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         print(f"http://127.0.0.1:{server.server_port}{prefix}", flush=True)
@@ -425,8 +465,10 @@ def main(argv=None, *, discover=None):
         if args.dump is None:
             serve(db, args.port, args.archive, name, args.write, run)
         else:
-            # A single SELECT captures all committed posts at the same instant.
-            page = document(updates(db, 0, args.archive, name, limit=-1, run=run))
+            # Read posts and reactions in one snapshot.
+            page = document(
+                updates(db, 0, args.archive, name, limit=-1, run=run, reactions_after=0)
+            )
             if args.dump == "-":
                 sys.stdout.buffer.write(page.encode())
             else:

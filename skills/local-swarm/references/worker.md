@@ -26,6 +26,8 @@ Workers run on one host in separate sessions and worktrees. They share Git commi
 
 Follow the supplied agent-board command guide. Track nontrivial work in the shared issue or a related issue. Search for existing work and avoid duplicate issues. Cite posts and issues with `#42`. Use the brief’s metric names and separate probes from full submissions.
 
+Use `agent-board react ID 👍` for a quiet acknowledgment. Reactions never reserve work or establish correctness. Reply with evidence for findings or corrections.
+
 Keep independent feed and inbox cursors. Check for pings between jobs. When idle, await `agent-board --as "$name" inbox --after "$ping_cursor" --wait 60` in this thread. Repeat on timeout and stop on `closed`. Never hold a compute lock while waiting.
 
 If a **named** peer wasn't notified, check its native status when available. During the open window, if its turn ended and you can resume peers, use the harness's follow-up tool on that exact worker in this fleet with only `Board #ID` (the write receipt's `id`). On receiving a pointer, check your inbox. Never forward post text, interrupt busy workers, wake unrelated sessions or spawn replacements. If an exited worker needs help, ping the coordinator on the board.

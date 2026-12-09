@@ -138,6 +138,76 @@ def browser():
 
 @unittest.skipUnless(os.environ.get("SWARM_BROWSER_TEST") == "1", "opt-in Firefox test")
 class BrowserTests(unittest.TestCase):
+    def test_live_and_offline_reactions(self):
+        cli = (
+            Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, browser() as b:
+
+            def call(*args):
+                return subprocess.check_output([cli, "--as", "peer", *args], cwd=tmp)
+
+            call("init", tmp)
+            call("post", "--title", "Question", "Any progress?")
+            call("reply", "1", "Done.")
+            with run(
+                cli, "serve", "--write", cwd=tmp, stdout=subprocess.PIPE, text=True
+            ) as server:
+                url = server.stdout.readline().strip()
+                b.open(url + "#post=2")
+                b.expect("$('#post-2 .react-more')")
+                b.js("$('#post-2 .react-more').click(); $('.emoji-choice').click()")
+                b.expect(
+                    "!$('#react-panel').open && $('#post-2 .reaction.mine')?.title==='user'"
+                )
+                b.js("$('#post-2 .reaction').click()")
+                call("react", "2", "👍")
+                b.expect(
+                    "$('#react-panel').open && $('#react-names').children.length===2"
+                )
+                b.js("$('#react-toggle').click()")
+                b.expect(
+                    "!$('#react-panel').open && $('#post-2 .reaction')?.title==='peer' && !$('.mine')"
+                )
+                call("react", "2", "👍", "--remove")
+                b.expect("!$('#post-2 .reaction') && !$('#post-3')")
+                call("react", "1", "🔥")
+                b.expect("$('#post-1 .reaction')?.textContent.includes('🔥')")
+                html = Path(tmp) / "snapshot.html"
+                call("serve", "--dump", html)
+                with run(
+                    cli, "serve", cwd=tmp, stdout=subprocess.PIPE, text=True
+                ) as readonly:
+                    for address in (html.as_uri(), readonly.stdout.readline().strip()):
+                        b.open(address)
+                        b.expect("$('.thread .reaction')?.textContent.includes('🔥')")
+                        b.js("$('.reaction').click()")
+                        b.expect(
+                            "$('#react-names').textContent==='peer' && $('#react-toggle').hidden"
+                        )
+                        b.js("$('#react-close').click(); $('.topic').click()")
+                        b.expect(
+                            "$('#post-1 .reaction') && !$('.react-more') && !$('#post-2 .reaction')"
+                        )
+
+                for _ in range(19):
+                    call("reply", "1", "More results\n" * 4)
+                b.open(url + "#view=feed")
+                b.expect("$('#post-21 .react-more')")
+                before = b.js("""
+                    const btn=$('#post-8 .react-more');
+                    btn.scrollIntoView({block:'center'});
+                    btn.focus({preventScroll:true});
+                    return btn.getBoundingClientRect().top;
+                """)
+                for i in ("9", "10", "11"):
+                    call("react", i, "👀")
+                b.expect("$('#post-9 .reaction') && $('#post-11 .reaction')")
+                after = b.js(
+                    "return $('#post-8 .react-more').getBoundingClientRect().top"
+                )
+                self.assertAlmostEqual(before, after, delta=1)
+
     def test_thread_types_and_pr_reviews(self):
         cli = (
             Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"

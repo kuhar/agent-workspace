@@ -18,6 +18,7 @@ from pathlib import Path
 
 import board_issues
 import board_model
+import board_reactions
 import board_search
 import board_store as store
 
@@ -307,6 +308,8 @@ def arguments():
   read --after 7 --limit 10
   threads --all --limit 10
   reply 7 'See #12, @w01'
+  react 7 👍
+  reactions 7
   agents
   send --to w02 'See #12'   (visible to the whole board)
   post --to here 'Waiting agents only'   (--to everyone pings the roster)
@@ -344,6 +347,12 @@ def arguments():
     )
     identity = argparse.ArgumentParser(add_help=False)
     identity.add_argument("--as", "--from", dest="author", default=argparse.SUPPRESS)
+    react = commands.add_parser("react", parents=[identity], help="react to a post")
+    react.add_argument("id", type=int)
+    react.add_argument("emoji", help=" ".join(board_reactions.PALETTE))
+    react.add_argument("--remove", action="store_true", help="remove your reaction")
+    reactions = commands.add_parser("reactions", help="show who reacted to a post")
+    reactions.add_argument("id", type=int)
     writer = argparse.ArgumentParser(add_help=False, parents=[identity])
     writer.add_argument(
         "--to",
@@ -534,7 +543,7 @@ def main():
     if a.cmd in ("send", "notify", "alert", "broadcast", "reply"):
         a.cmd = "post"
     a.cmd = {"read": "feed", "peers": "agents"}.get(a.cmd, a.cmd)
-    if a.cmd in ("post", "inbox", "report") and not a.author:
+    if a.cmd in ("post", "inbox", "report", "react") and not a.author:
         parser.error("specify --as NAME or set BOARD_ACTOR")
     if a.cmd == "search":
         a.text = " ".join(a.text)
@@ -584,7 +593,9 @@ def main():
             if a.cmd == "export" or (a.cmd == "issue" and a.action == "export"):
                 rows = history(db, getattr(a, "after", 0))
                 if a.cmd == "issue":
-                    rows = board_issues.inspect(list(rows), a)
+                    posts = list(rows)
+                    board_reactions.attach(db, posts)
+                    rows = board_issues.inspect(posts, a)
                 for row in rows:
                     dump(row)
                 sys.stdout.flush()
@@ -726,6 +737,12 @@ def post(
 
 
 def handle(db, a, body, run):
+    if a.cmd == "react":
+        if not valid_inbox(a.author):
+            raise ValueError("invalid or reserved name")
+        return board_reactions.set_reaction(db, a.author, a.id, a.emoji, a.remove)
+    if a.cmd == "reactions":
+        return board_reactions.get(db, a.id)
     if a.cmd == "report":
         data = progress([a.candidate, *report_fields(a.fields)])
         return post(
@@ -816,6 +833,7 @@ def thread(db, i, scope=None, *, root_only=False):
             for r in db.execute("SELECT * FROM posts WHERE root=? ORDER BY id", (root,))
         ]
         issues = board_model.states(rows)
+        board_reactions.attach(db, rows)
         if board_model.is_work(board_issues.require(issues, root, scope)):
             issues = board_model.with_children(current or board_issues.current(db))
     return board_issues.detail(issues, rows)

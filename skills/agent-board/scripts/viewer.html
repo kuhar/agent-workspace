@@ -181,6 +181,26 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
 #error{overflow-wrap:anywhere}
 .incoming a{display:inline-block;margin-right:7px}
 .reply{font-weight:600}
+.react-more{display:grid;place-items:center;color:var(--soft);width:26px;height:26px;border-radius:6px}
+.reactions{display:inline-flex;flex-wrap:wrap;gap:5px;max-width:100%}
+.reactions:empty{display:none}
+.post>.reactions{margin-top:6px}
+.reaction{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--line);
+  background:var(--surface);border-radius:14px;color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums}
+.emoji{font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+.reaction .emoji{font-size:15px;line-height:1.25}
+.react-more:hover,.reaction:hover,.emoji-choice:hover{background:var(--stripe);color:var(--text);text-decoration:none}
+.reaction.mine,.emoji-choice[aria-pressed=true]{border-color:var(--teal);background:var(--active);color:var(--teal)}
+#react-panel{padding:12px;width:min(302px,94vw);max-height:86vh;border:1px solid var(--border);border-radius:12px;
+  background:var(--surface);color:var(--text);box-shadow:0 6px 24px #0003}
+#react-panel::backdrop{background:#10273155}
+#react-close{font-size:20px;width:28px;line-height:28px}
+#react-options{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px;margin-top:6px}
+.emoji-choice{display:grid;place-items:center;border:1px solid transparent;border-radius:8px;font-size:23px;min-height:42px}
+#react-names{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;max-height:40vh;overflow:auto}
+#react-toggle{margin-top:10px}
+#react-panel [role=alert]{color:var(--soft);overflow-wrap:anywhere}
+@media(pointer:coarse){.reaction,.react-more{min-height:32px}}
 .post time,.end{margin-left:auto}
 .body{white-space:pre-wrap;line-height:1.65;margin-top:8px}
 .preview .mention{color:var(--teal)}
@@ -359,6 +379,18 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
     <div class="line"><button type="button" id="cancel">Cancel</button><button id="send" class="primary end">Post</button></div>
   </form>
 </dialog>
+<template id="react-icon">
+  <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+    <path d="M10.5 2.4A7.8 7.8 0 1 0 17.5 9.5M6.5 12a4 4 0 0 0 6.2 0M7 8v.5M12 8v.5M16 1v6M13 4h6"/>
+  </svg>
+</template>
+<dialog id="react-panel" aria-labelledby="react-title">
+  <div class="line"><strong id="react-title"></strong><button id="react-close" class="end" aria-label="Close">×</button></div>
+  <div id="react-options"></div>
+  <div id="react-names"></div>
+  <button id="react-toggle" class="primary"></button>
+  <p id="react-error" role="alert"></p>
+</dialog>
 <script type="application/json" id="snapshot">@DATA@</script>
 <script nonce="@NONCE@">
 "use strict";
@@ -398,6 +430,8 @@ const verdicts = {"approve":"Approved", "request-changes":"Changes requested", "
 const pageSize = 25, fmt = n => n.toLocaleString();
 const last = items => items[items.length - 1];
 const list = $("messages"), picker = $("picker");
+const palette = @PALETTE@, reactions = new Map(), panel = $("react-panel");
+let reactionCursor = 0, reacting;
 let params, cursor = 0, shown = 0, writable = false, mentions = 0;
 
 function el(tag, cls = "", text = "") {
@@ -825,6 +859,105 @@ function reviewBadges(row,p) {
   outdated.hidden = head === issues.get(p.root).pr.head;
   row.append(el("span","badge",verdicts[verdict]),revision(head),outdated);
 }
+function paintReactions(row,id) {
+  const votes = reactions.get(id)?.reactions;
+  if (!votes) return;
+  let previous = null;
+  for (const [emoji,label] of Object.entries(palette)) {
+    const names = votes[emoji];
+    let chip = row.querySelector('[data-emoji="'+emoji+'"]');
+    if (!names) { chip?.remove(); continue; }
+    if (!chip) {
+      chip = el("button","reaction");
+      chip.dataset.emoji = emoji;
+      chip.setAttribute("aria-haspopup","dialog");
+      chip.onclick = () => chooseReaction(id,emoji);
+      chip.append(el("span","emoji",emoji), el("span"));
+      if (previous) previous.after(chip);
+      else row.prepend(chip);
+    }
+    previous = chip;
+    chip.lastChild.textContent = fmt(names.length);
+    chip.classList.toggle("mine",names.includes("user"));
+    chip.title = names.join(", ");
+    chip.setAttribute("aria-label",label+" on #"+id+" · "+fmt(names.length));
+  }
+}
+function reactionRow(id) {
+  const row = el("span","reactions");
+  row.id = "reactions-"+id;
+  paintReactions(row,id);
+  return row;
+}
+function applyReactions(records) {
+  if (!records?.length) return;
+  // The first or last chip can change row height. Keep the current tap
+  // target (or the post being read) in place across the whole batch.
+  const focus = panel.open ? reacting.trigger : document.activeElement;
+  const box = list.contains(focus) && focus.getBoundingClientRect();
+  const anchor = box && box.top >= 0 && box.bottom <= innerHeight ? focus
+    : scrollY > 0 ? document.elementFromPoint(innerWidth/2,innerHeight/2)?.closest("article") : null;
+  const top = anchor?.getBoundingClientRect().top;
+  for (const record of records) {
+    const {id,version} = record;
+    if (version <= (reactions.get(id)?.version ?? 0)) continue;
+    reactions.set(id, record);
+    const row = $("reactions-"+id);
+    if (row) paintReactions(row,id);
+    if (panel.open && reacting.id===id) paintPanel();
+  }
+  if (anchor?.isConnected) {
+    const delta = anchor.getBoundingClientRect().top - top;
+    if (delta) scrollBy(0,delta);
+  }
+}
+function paintPanel() {
+  const {id,emoji} = reacting, votes = reactions.get(id)?.reactions ?? {};
+  const names = votes[emoji] ?? [];
+  $("react-title").textContent = emoji ? emoji+" "+fmt(names.length)+" · #"+id : "React to #"+id;
+  $("react-names").hidden = !emoji;
+  $("react-options").hidden = !!emoji;
+  $("react-toggle").hidden = !emoji || !writable;
+  if (emoji) {
+    $("react-names").replaceChildren(...names.map(name=>el("span","by",name)));
+    $("react-toggle").textContent = (names.includes("user") ? "Remove " : "Add ")+emoji;
+  } else {
+    for (const choice of $("react-options").children) {
+      const picked = votes[choice.textContent]?.includes("user") ?? false;
+      choice.setAttribute("aria-pressed",String(picked));
+      choice.title = (picked ? "Remove " : "Add ")+palette[choice.textContent];
+    }
+  }
+}
+function chooseReaction(id,emoji) {
+  reacting = {id,emoji,trigger:document.activeElement};
+  $("react-error").textContent = "";
+  paintPanel();
+  panel.showModal();
+  if (!emoji) $("react-options").firstChild.focus();
+}
+async function sendReaction(emoji) {
+  if (!writable || reacting.pending) return;
+  const target = reacting, id = target.id;
+  const remove = reactions.get(id)?.reactions[emoji]?.includes("user") ?? false;
+  target.pending = true;
+  try {
+    await write("react",{id,emoji,remove});
+    if (reacting===target) panel.close();
+    refreshNow();
+  } catch (error) {
+    if (reacting===target) $("react-error").textContent = error.message;
+  } finally { target.pending = false; }
+}
+for (const [emoji,label] of Object.entries(palette)) {
+  const choice = el("button","emoji emoji-choice",emoji);
+  choice.setAttribute("aria-label",label);
+  choice.onclick = () => sendReaction(emoji);
+  $("react-options").append(choice);
+}
+$("react-toggle").onclick = () => sendReaction(reacting.emoji);
+$("react-close").onclick = () => panel.close();
+panel.onclick = e => { if (e.target===panel) panel.close(); };
 function post(p, inThread) {
   const item = el("article", "post"), meta = el("div", "meta");
   const words = wordsFor(p);
@@ -836,7 +969,13 @@ function post(p, inThread) {
   if (writable) {
     const reply = el("button","reply","Reply");
     reply.onclick = () => compose(p);
-    meta.append(reply);
+    const react = el("button","react-more");
+    react.title = "React to #"+p.id;
+    react.setAttribute("aria-label",react.title);
+    react.setAttribute("aria-haspopup","dialog");
+    react.append($("react-icon").content.firstElementChild.cloneNode(true));
+    react.onclick = () => chooseReaction(p.id);
+    meta.append(react,reply);
   }
   item.append(meta);
   if (p.issue) {
@@ -857,6 +996,7 @@ function post(p, inThread) {
   }
   if ((!p.progress || p.body !== "candidate="+p.progress.candidate) && p.body !== p.review?.verdict)
     item.append(body(p.body,words,!!p.imported,p));
+  item.append(reactionRow(p.id));
   return item;
 }
 function preview(match) {
@@ -875,6 +1015,7 @@ function preview(match) {
   summary.append(title);
   const fields = badges(issues.get(match.root));
   if (fields.hasChildNodes()) title.append(fields);
+  title.append(reactionRow(first.id));
   if (match.review) {
     const meta = el("div","meta");
     meta.append(by(match.author),ref(match.id));
@@ -1086,7 +1227,7 @@ function showThread(p, view, live) {
 function deferUpdates() {
   // Keep rows stable while the reader is interacting with them.
   if (!shown || !$("thread-nav").hidden ||
-      (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open &&
+      (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open && !panel.open &&
         !document.activeElement?.closest("#messages, #tabs, .pager, #report-info") && getSelection().isCollapsed)) return false;
   const n = posts.size - shown;
   $("updates").textContent = fmt(n) + (n === 1 ? " new post" : " new posts") + " · Latest ↑";
@@ -1245,6 +1386,20 @@ $("review").onclick = () => compose(focusedRoot(),"review");
 $("open-issue").onclick = () => compose(null,"post",posts.get(Number(params.get("post"))));
 $("cancel").onclick = () => $("compose").close();
 $("compose").oncancel = e => { if ($("send").disabled) e.preventDefault(); };
+async function write(action,data) {
+  const response = await fetch(action,{
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Write failed (" + response.status + ")");
+  }
+  return response.json();
+}
+function refreshNow() {
+  if (pollTimer) { clearTimeout(pollTimer); poll(); }
+  else refresh = true;
+}
 $("form").onsubmit = async e => {
   e.preventDefault();
   if (!writable || $("send").disabled) return;
@@ -1277,19 +1432,11 @@ $("form").onsubmit = async e => {
   $("draft").readOnly = $("subject-input").readOnly = true;
   $("send").textContent = "Posting…";
   try {
-    const response = await fetch(action,{
-      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.error || "Post failed (" + response.status + ")");
-    }
-    sent = (await response.json()).id;
+    sent = (await write(action,data)).id;
     $("compose").close();
     $("live").textContent = "Posted #" + sent;
     if (posts.has(sent)) openSent();
-    else if (pollTimer) { clearTimeout(pollTimer); poll(); }
-    else refresh = true;
+    else refreshNow();
   } catch (error) {
     $("error").hidden = false;
     $("error").textContent = error.message;
@@ -1313,6 +1460,9 @@ function ingest(data) {
   $("home").setAttribute("aria-label",brand+" home");
   writable = !snapshot && !!data.write;
   $("new").hidden = !writable;
+  applyReactions(data.reactions);
+  // Poll even after local writes so a receipt never skips intervening updates.
+  reactionCursor = data.reaction_cursor ?? 0;
   for (const p of data.posts) {
     const t = Date.parse(p.timestamp), u = p.imported?.updated_at ? Date.parse(p.imported.updated_at) : t;
     earliest = Math.min(earliest,t,u);
@@ -1358,7 +1508,7 @@ async function poll() {
   try {
     let data;
     do {
-      const response = await fetch("updates?after=" + cursor);
+      const response = await fetch("updates?after=" + cursor + "&reactions_after=" + reactionCursor);
       if (!response.ok) throw new Error(response.status);
       data = await response.json();
       ingest(data);

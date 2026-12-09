@@ -14,14 +14,8 @@ from contextlib import closing
 def check(temp):
     p = pathlib.Path(temp)
     script = p / "board.py"
-    for name in (
-        "board.py",
-        "board_issues.py",
-        "board_model.py",
-        "board_search.py",
-        "board_store.py",
-    ):
-        shutil.copyfile(pathlib.Path(__file__).with_name(name), p / name)
+    for source in pathlib.Path(__file__).parent.glob("board*.py"):
+        shutil.copyfile(source, p / source.name)
     for c in "ab":
         (p / c).mkdir()
 
@@ -80,6 +74,8 @@ def check(temp):
             "candidate": "variant-" + c,
             "metrics": [["score", 0], ["delta", -1.25]],
         }
+    call("a", "--as", "a", "react", 5, "👍")
+    assert call("b", "reactions", 5)["reactions"] == {"👍": ["a"]}
     with closing(sqlite3.connect(p / "board.sqlite3")) as db:
         assert db.execute("pragma journal_mode").fetchone()[0] == "wal"
 

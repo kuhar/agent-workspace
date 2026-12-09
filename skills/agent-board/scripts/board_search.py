@@ -7,7 +7,7 @@ from functools import cached_property
 from board_model import is_work, status_matches
 
 QUERY = re.compile(
-    r'(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))',
+    r'(-(?!-)|)(?:(from|author|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))',
     re.IGNORECASE,
 )
 REF = re.compile(r"(?<![\w/])#([1-9][0-9]*)\b", re.ASCII)
@@ -18,7 +18,7 @@ SEPARATORS = bytes(i if chr(i) in ALNUM else 32 for i in range(256))
 def matches_field(p, issue, issues, field, value):
     # Check only the requested attribute. In particular, only readiness
     # queries need to walk dependencies.
-    if field == "from":
+    if field in ("from", "author"):
         return p["author"] == value
     if field == "to":
         return value in p.get("recipients", ())
@@ -79,6 +79,16 @@ def document(p, issue):
 
 def editable(word):
     return bool(re.fullmatch("[a-z]{5,32}", word) and not re.fullmatch("[a-f]+", word))
+
+
+def spellings(word):
+    # Keep the parts adjacent and in order. Don't split flags, hashes or paths.
+    parts = re.split(r"[-_]|::|(?<=[a-z])(?=[A-Z])", word)
+    if len(parts) < 2 or not all(re.fullmatch("[A-Za-z]{2,}", p) for p in parts):
+        return []
+    if re.fullmatch("[a-fA-F]+", word):
+        return []
+    return [sep.join(parts).lower() for sep in (" ", "_", "-", "::", "")]
 
 
 def one_edit(a, b):
@@ -224,7 +234,7 @@ def ranked(index, query, allowed=None, names=()):
     parsed = QUERY.findall(query)
     terms = [
         (t[0], t[1].lower(), t[2], t[3])
-        if t[1].lower() in ("from", "to")
+        if t[1].lower() in ("from", "author", "to")
         else tuple(x.lower() for x in t)
         for i, t in enumerate(parsed)
         if not (0 < i < len(parsed) - 1 and t == ("", "", "", "AND"))
@@ -245,11 +255,20 @@ def ranked(index, query, allowed=None, names=()):
         return sorted(hits, key=lambda hit: hit[0], reverse=True)
 
     literal = match({})
+    if literal:
+        return literal
+    variants = {
+        bare.lower(): forms
+        for neg, field, _, bare in parsed
+        if not neg and not field and bare and (forms := spellings(bare))
+    }
+    if variants and (hits := match(variants)):
+        return hits
     eligible = {
         w for neg, field, _, w in terms if not neg and not field and editable(w)
     }
-    if literal or not eligible:
-        return literal
+    if not eligible:
+        return []
     # Correct only unknown words, using the vocabulary of the whole board.
     # "stale" must not become "stable" just because another term didn't match.
     vocab = index.vocabulary

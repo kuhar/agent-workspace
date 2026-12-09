@@ -162,7 +162,8 @@ def listener(name, run):
         os.close(fd)
 
 
-def page(rows, after):
+def page(db, rows, after):
+    board_reactions.attach(db, rows)
     return {"posts": rows, "next_cursor": rows[-1]["id"] if rows else after}
 
 
@@ -176,13 +177,13 @@ def inbox(db, args, run):
         if not any(
             r["name"] == "recipients" for r in db.execute("PRAGMA table_info(posts)")
         ):
-            return page([], args.after)
+            return page(db, [], args.after)
         # Names contain no JSON escapes. Match the entire quoted name.
         rows = db.execute(
             "SELECT * FROM posts WHERE id>? AND instr(recipients,?) ORDER BY id LIMIT ?",
             (after, json.dumps(args.author), args.limit),
         )
-        return page([read_post(row) for row in rows], args.after)
+        return page(db, [read_post(row) for row in rows], args.after)
 
     if not args.wait:
         return read(args.after)
@@ -190,7 +191,7 @@ def inbox(db, args, run):
     # Arm before reading, so a racing post is either in the query or wakes us.
     with listener(args.author, run) as fd:
         after = args.after
-        result = page([], after)
+        result = page(db, [], after)
         while True:
             # Sample the upper bound before reading. Skip old rows on later
             # checks without missing a commit racing the read.
@@ -747,6 +748,23 @@ def post(
     return result
 
 
+def search_rows(db, query):
+    # Standalone author and local ID lookups need no other posts for
+    # ranking, issue state or spelling correction. Imported IDs are nonnumeric.
+    m = board_search.QUERY.match(query)
+    if m and m.end() == len(query) and not m[1] and m[2] and (value := m[3] or m[4]):
+        field = m[2].lower()
+        if field in ("from", "author"):
+            return db.execute(
+                "SELECT * FROM posts WHERE author=? ORDER BY id", (value,)
+            )
+        if field == "id" and re.fullmatch(r"#?[1-9][0-9]{0,17}", value):
+            return db.execute(
+                "SELECT * FROM posts WHERE id=?", (value.removeprefix("#"),)
+            )
+    return db.execute("SELECT * FROM posts ORDER BY id")
+
+
 def handle(db, a, body, run):
     if a.cmd == "react":
         if not valid_inbox(a.author):
@@ -781,7 +799,7 @@ def handle(db, a, body, run):
         rows = db.execute(
             "SELECT * FROM posts WHERE id>? ORDER BY id LIMIT ?", (a.after, a.limit)
         )
-        return page([read_post(r) for r in rows], a.after)
+        return page(db, [read_post(r) for r in rows], a.after)
     if a.cmd == "thread":
         return thread(db, a.id)
     if a.cmd == "threads":
@@ -815,16 +833,22 @@ def handle(db, a, body, run):
     searching = a.cmd == "search" or a.action == "search"
     posts = [
         read_post(r, searching=searching)
-        for r in db.execute("SELECT * FROM posts ORDER BY id")
+        for r in search_rows(db, a.text if a.cmd == "search" else "")
     ]
     if a.cmd == "search":
         hits = board_search.search(posts, board_issues.states(posts), a.text)
         data = board_search.results(hits, "posts", a)
+        board_reactions.attach(db, data["posts"])
         for p in data["posts"]:
             if "imported" in p:
                 p["imported"] = json.loads(p["imported"])
         return data
-    return board_issues.inspect(posts, a)
+    data = board_issues.inspect(posts, a)
+    if a.action == "search" and a.text:
+        board_reactions.attach(db, data["issues"], match=True)
+    elif a.action == "comments":
+        board_reactions.attach(db, data)
+    return data
 
 
 def thread(db, i, scope=None, *, root_only=False):

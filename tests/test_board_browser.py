@@ -215,6 +215,25 @@ class BrowserTests(unittest.TestCase):
                 )
                 self.assertAlmostEqual(before, after, delta=1)
 
+                call("react", "2", "-1")
+                b.open(url + "#q=id%3A2")
+                b.expect("$('.thread #reactions-2 .reaction')")
+                b.js("$('#reactions-2 .reaction').click()")
+                call("reply", "2", "The second input still fails.")
+                b.expect("$('#react-names a')?.textContent==='#22'")
+                html = Path(tmp) / "objection.html"
+                call("serve", "--dump", html)
+                for address in (url, html.as_uri()):
+                    if address != url:
+                        b.open(address + "#q=id%3A2")
+                        b.expect("$('#reactions-2 .reaction')")
+                        b.js("$('#reactions-2 .reaction').click()")
+                    b.expect("$('#react-names').textContent==='peer#22'")
+                    b.js("$('#react-names a').click()")
+                    b.expect("!$('#react-panel').open && $('#post-22.selected')")
+                    b.js("$('#post-22 .meta .ref').click()")
+                    b.expect("$('#post-2.selected .reaction')")
+
     def test_thread_types_and_pr_reviews(self):
         cli = (
             Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"

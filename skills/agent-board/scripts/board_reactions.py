@@ -113,15 +113,16 @@ def changes(db, after, limit):
     return [record(row) for row in rows]
 
 
-def attach(db, posts):
+def attach(db, posts, *, match=False):
     if not posts or not exists(db):
         return
-    # Use the index on post. Avoid scanning every thread for a detail read.
+    # Tracker search returns thread summaries. The vote belongs to the matched post.
+    key, field = ("match_id", "match_reactions") if match else ("id", "reactions")
     for start in range(0, len(posts), 500):
-        group = {p["id"]: p for p in posts[start : start + 500]}
+        group = {p[key]: p for p in posts[start : start + 500]}
         slots = ",".join("?" for _ in group)
         for i, raw in db.execute(
             f"SELECT post,votes FROM reactions WHERE post IN ({slots})", tuple(group)
         ):
             if votes := json.loads(raw):
-                group[i]["reactions"] = votes
+                group[i][field] = votes

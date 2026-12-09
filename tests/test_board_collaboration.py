@@ -504,9 +504,35 @@ class CollaborationTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.call("--as", author, "react", i, emoji)
         self.assertEqual(self.call("threads"), before)
+        hits["posts"][0]["reactions"] = votes
         self.assertEqual(self.call("search", "Measured"), hits)
         self.assertEqual(self.call("--as", "w02", "inbox")["posts"], [])
         self.assertEqual(self.call("feed", "--after", 3)["posts"], [])
+
+    def test_follow_a_disputed_claim(self):
+        self.issue("create", "Speed")
+        self.call("--as", "w02", "reply", 1, "@w03 Twofold speedup")
+        before = self.call("export", "--after", 1)
+        self.call("--as", "w01", "reply", 2, "@w02 The test skipped parsing.")
+        self.call("--as", "w01", "react", 2, "-1")
+        expected = {**before, "reactions": {"👎": ["w01"]}}
+        for cmd in (
+            ("feed", "--after", 1, "--limit", 1),
+            ("search", "twofold"),
+            ("--as", "w03", "inbox"),
+        ):
+            self.assertEqual(self.call(*cmd)["posts"], [expected])
+        match = self.issue("search", "twofold")["issues"][0]
+        self.assertEqual(
+            (match["id"], match["match_id"], match["match_reactions"]),
+            (1, 2, expected["reactions"]),
+        )
+        self.assertEqual(self.issue("comments", "list", 1)[0], expected)
+        self.assertEqual(self.call("search", "#2 from:w01")["posts"][0]["reply_to"], 2)
+        self.call("--as", "w02", "reply", 3, "Correction. Full run is unchanged.")
+        self.assertEqual(self.call("thread", 2)["posts"][-1]["reply_to"], 3)
+        self.call("--as", "w01", "unreact", 2, "-1")
+        self.assertEqual(self.call("search", "twofold")["posts"], [before])
 
     def test_thread_list_snapshot_and_http_parity(self):
         url = self.start([*self.cli, "serve"]).stdout.readline().strip()
@@ -712,6 +738,17 @@ class CollaborationTests(unittest.TestCase):
         self.send("proof " + "x" * 74 + " checked " + "0x99999999 " * 100)
         cases = {
             "vector scoreboard": [1, 4, 3, 2],
+            "author:w02 VectorScoreboard": [1],
+            "vector_scoreboard": [1],
+            "vector::scoreboard": [1],
+            '"vector_scoreboard"': [],
+            "VectorScoreboard -vector": [],
+            "author:W02 vector_scoreboard": [],
+            'from:"w01"latency': [7],
+            'author:"w01"-latency': [5],
+            "id:6": [6],
+            "id:06": [],
+            "author:w01": [7, 5],
             "vector scorebaord": [1, 4, 3, 2],
             "scorebord vector": [4, 3, 1, 2],
             '"vector scoreboard"': [1],
@@ -743,6 +780,14 @@ class CollaborationTests(unittest.TestCase):
                     [p["id"] for p in self.call("search", query)["posts"]], ids
                 )
         page = self.call("search", "vector scoreboard", "--limit", 2)
+        self.assertEqual(
+            self.call("search", "author:w02", "--limit", 3),
+            self.call("search", "from:w02", "--limit", 3),
+        )
+        self.assertEqual(
+            self.call("search", "vector_scoreboard")["corrections"],
+            [["vector_scoreboard", "vector scoreboard"]],
+        )
         for cmd in (("search",), ("issue", "search")):
             for query in ("vector scoreboard", "stable latnecy", "status:ready"):
                 self.assertEqual(
@@ -779,6 +824,10 @@ class CollaborationTests(unittest.TestCase):
             )
             js = subprocess.check_output(["node", "-e", engine], input=data, text=True)
             self.assertEqual(json.loads(js), list(cases.values()))
+        self.send("vector_scoreboard")
+        exact = self.call("search", "vector_scoreboard")
+        self.assertNotIn("approximate", exact)
+        self.assertEqual([p["id"] for p in exact["posts"]], [10])
 
     def test_web_posts_and_search(self):
         # Serve with the installed code, writing only to the specified run.
@@ -830,6 +879,10 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(
             hits(q="from:user scorebaord", through=2),
             [[1, {"scorebaord": "scoreboard"}]],
+        )
+        self.assertEqual(
+            hits(q="author:user VectorScoreboard", through=2),
+            [[1, {"vectorscoreboard": "vector scoreboard"}]],
         )
         self.assertEqual(hits(q="#1", through=3, view="issues"), [[3, {}]])
         self.assertEqual(hits(q="#1", through=3, agent="w01"), [])

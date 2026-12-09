@@ -198,6 +198,7 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
 #react-options{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin-top:6px}
 .emoji-choice{display:grid;place-items:center;padding:0;border:1px solid transparent;border-radius:8px;font-size:23px;min-height:44px}
 #react-names{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;max-height:40vh;overflow:auto}
+#react-names a{display:inline-block;margin-left:6px;color:inherit;text-decoration:underline}
 #react-toggle{margin-top:10px}
 #react-panel [role=alert]{color:var(--soft);overflow-wrap:anywhere}
 @media(pointer:coarse){.reaction,.react-more{min-height:32px}}
@@ -919,7 +920,20 @@ function paintPanel() {
   $("react-options").hidden = !!emoji;
   $("react-toggle").hidden = !emoji || !writable;
   if (emoji) {
-    $("react-names").replaceChildren(...names.map(name=>el("span","by",name)));
+    const voters = new Map(names.map(name=>[name,el("span","by",name)]));
+    if (emoji==="👎") {
+      // Show direct replies by these voters. A reply need not be the reason for a vote.
+      for (const p of threads.get(posts.get(id).root)) {
+        if (p.reply_to!==id || !voters.has(p.author)) continue;
+        const a = ref(p.id);
+        a.title = "Reply by "+p.author;
+        a.onclick = () => panel.close();
+        voters.get(p.author).append(a);
+      }
+    }
+    const focused = $("react-names").contains(document.activeElement) && document.activeElement.href;
+    $("react-names").replaceChildren(...voters.values());
+    if (focused) [...$("react-names").querySelectorAll("a")].find(a=>a.href===focused)?.focus({preventScroll:true});
     $("react-toggle").textContent = (names.includes("user") ? "Remove " : "Add ")+emoji;
   } else {
     for (const choice of $("react-options").children) {
@@ -1023,6 +1037,7 @@ function preview(match) {
     summary.append(meta);
   }
   if (text.trim() && text !== match.review?.verdict) summary.append(excerpt);
+  if (match.id !== first.id) summary.append(reactionRow(match.id));
   const latest = el("div", "latest");
   if (newest !== first) {
     const meta = el("div","meta");
@@ -1501,6 +1516,7 @@ function ingest(data) {
     topics.add(p.topic);
     cursor = p.id;
   }
+  if (panel.open && reacting.emoji==="👎" && data.posts.some(p=>p.reply_to===reacting.id)) paintPanel();
   updateDates();
 }
 async function poll() {

@@ -1,13 +1,13 @@
 // Use the displayed feed for both live and offline search. Keep rules in sync
 // with board_search.py, which handles the CLI and the HTTP search endpoint.
 const termsOf = query => [...query.matchAll(
-  /(-(?!-)|)(?:(from|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))/gi
+  /(-(?!-)|)(?:(from|author|to|topic|thread|id|has|status|label|type|priority):)?(?:"([^"]*)"?|(\S+))/gi
 )].filter((term,i,all) => !(i && i < all.length-1 && term[0] === "AND"))
   .map(term => {
     const field = term[2]?.toLowerCase();
-    return field === "from" || field === "to"
+    return field === "from" || field === "author" || field === "to"
       ? [term[0], term[1], field, term[3], term[4]]
-      : term.map(s => s?.toLowerCase());
+      : [term[0], term[1], field, term[3]?.toLowerCase(), term[4]?.toLowerCase()];
   });
 const refsOf = text => [...text.matchAll(/(?<![\w/])#([1-9]\d*)\b/g)].map(m => m[1]);
 const wordsOf = text => text.match(/[a-z0-9]+/g) || [];
@@ -99,7 +99,7 @@ function searchBoard(posts, issues, query, allowed, cache = {}) {
   }
   function matchesField(p,issue,field,value) {
     switch (field) {
-      case "from": return p.author === value;
+      case "from": case "author": return p.author === value;
       case "to": return p.recipients?.includes(value);
       case "topic": return p.topic.toLowerCase() === value;
       case "id": return String(p.id) === value || (p.id===p.root && issue?.source_id?.toLowerCase()===value);
@@ -169,9 +169,22 @@ function searchBoard(posts, issues, query, allowed, cache = {}) {
     return hits.map(h => [h.id,h.fixes]);
   }
   const exact = match();
+  if (exact.length) return exact;
+  for (const [raw,neg,field,,bare] of terms) {
+    if (neg || field || !bare || /^[a-f]+$/.test(bare)) continue;
+    const parts = raw.split(/[-_]|::|(?<=[a-z])(?=[A-Z])/);
+    if (parts.length > 1 && parts.every(p => /^[A-Za-z]{2,}$/.test(p))) {
+      alternatives.set(bare, [" ","_","-","::",""].map(sep => parts.join(sep).toLowerCase()));
+    }
+  }
+  if (alternatives.size) {
+    const variants = match();
+    if (variants.length) return variants;
+    alternatives.clear();
+  }
   const eligible = terms.filter(([,neg,field,,w]) =>
     !neg && !field && w && /^[a-z]{5,32}$/.test(w) && !/^[a-f]+$/.test(w));
-  if (exact.length || !eligible.length) return exact;
+  if (!eligible.length) return [];
   if (!cache.vocab) {
     cache.vocab = new Set();
     for (const p of posts) for (const w of wordsOf(textOf(p))) if (w.length >= 4) cache.vocab.add(w);

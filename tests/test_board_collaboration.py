@@ -485,6 +485,10 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual({r["version"] for r in receipts}, {1, 2, 3, 4})
         self.assertEqual(add(0), {"id": 2, "emoji": "👍", "count": 4, "version": 4})
         self.assertEqual(self.call("reactions", 1)["reactions"], {})
+        for spelling in ("+1", "thumbsup", ":THUMBS_UP:"):
+            self.assertEqual(self.call("--as", "w0", "react", 2, spelling), add(0))
+        self.assertEqual(self.call("--as", "w0", "react", 2, "-1")["emoji"], "👎")
+        self.call("--as", "w0", "unreact", 2, ":thumbs-down:")
         self.call("--as", "w0", "react", 2, "❤")
         removed = self.call("--as", "w0", "react", 2, "👍", "--remove")
         self.assertEqual(self.call("--as", "w0", "react", 2, "👍", "--remove"), removed)
@@ -911,4 +915,39 @@ class CollaborationTests(unittest.TestCase):
         self.assertEqual(delta["posts"], [])
         self.assertEqual(delta["reactions"][0]["reactions"], {})
         self.assertGreater(delta["reaction_cursor"], saved["version"])
+        saved = web({"id": i, "emoji": "+1"}, endpoint="react")
+        self.assertEqual(saved, self.call("react", "--as", "user", i, "thumbsup"))
+        self.call("--as", "w02", "react", i, "👍")
+        receipt = self.call("unreact", "--as", "user", i, "👍")
+        self.assertEqual(receipt["count"], 1)
+        self.assertEqual(
+            receipt,
+            web({"id": i, "emoji": "thumbsup", "remove": True}, endpoint="react"),
+        )
+        self.assertEqual(self.call("reactions", i)["reactions"], {"👍": ["w02"]})
+        self.assertEqual(self.call("--as", "w02", "unreact", i, "+1")["count"], 0)
+        for name, emoji in [
+            ("eyes", "👀"),
+            ("white_check_mark", "✅"),
+            ("pray", "🙏"),
+            ("tada", "🎉"),
+            ("heart", "❤️"),
+            ("thumbsdown", "👎"),
+            ("x", "❌"),
+            ("thinking_face", "🤔"),
+            ("joy", "😂"),
+            ("rocket", "🚀"),
+            ("fire", "🔥"),
+            ("smile", "😄"),
+            ("confused", "😕"),
+        ]:
+            with self.subTest(name=name):
+                added = web(
+                    {"id": i, "emoji": ":" + name.upper() + ":"}, endpoint="react"
+                )
+                self.assertEqual((added["emoji"], added["count"]), (emoji, 1))
+                self.assertEqual(web({"id": i, "emoji": name}, endpoint="react"), added)
+                self.assertEqual(
+                    self.call("--as", "user", "unreact", i, emoji)["count"], 0
+                )
         self.assertEqual(len(self.call("search", "has:review")["posts"]), 1)

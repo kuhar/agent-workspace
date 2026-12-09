@@ -310,6 +310,7 @@ def arguments():
   reply 7 'See #12, @w01'
   react 7 👍
   reactions 7
+  unreact 7 👍
   agents
   send --to w02 'See #12'   (visible to the whole board)
   post --to here 'Waiting agents only'   (--to everyone pings the roster)
@@ -348,8 +349,18 @@ def arguments():
     identity = argparse.ArgumentParser(add_help=False)
     identity.add_argument("--as", "--from", dest="author", default=argparse.SUPPRESS)
     react = commands.add_parser("react", parents=[identity], help="react to a post")
-    react.add_argument("id", type=int)
-    react.add_argument("emoji", help=" ".join(board_reactions.PALETTE))
+    unreact = commands.add_parser(
+        "unreact", parents=[identity], help="remove your reaction"
+    )
+    unreact.set_defaults(cmd="react", remove=True)
+    for cmd in (react, unreact):
+        cmd.add_argument("id", type=int)
+        cmd.add_argument("emoji", help="emoji or name, e.g. 👍, +1 or :thumbsup:")
+        cmd.formatter_class = argparse.RawDescriptionHelpFormatter
+        cmd.epilog = "Accepted names (case-insensitive)\n" + "\n".join(
+            f"  {emoji}  {names}"
+            for emoji, (_, names) in board_reactions.CHOICES.items()
+        )
     react.add_argument("--remove", action="store_true", help="remove your reaction")
     reactions = commands.add_parser("reactions", help="show who reacted to a post")
     reactions.add_argument("id", type=int)

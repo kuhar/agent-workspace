@@ -156,7 +156,14 @@ class BrowserTests(unittest.TestCase):
                 url = server.stdout.readline().strip()
                 b.open(url + "#post=2")
                 b.expect("$('#post-2 .react-more')")
-                b.js("$('#post-2 .react-more').click(); $('.emoji-choice').click()")
+                b.js("$('#post-2 .react-more').click()")
+                self.assertEqual(
+                    b.js(
+                        "return Array.from($('#react-options').children, c => c.textContent).join(' ')"
+                    ),
+                    "👍 👀 ✅ 🙏 🎉 ❤️ 🚀 👎 ❌ 😕 🤔 😄 😂 🔥",
+                )
+                b.js("$('.emoji-choice').click()")
                 b.expect(
                     "!$('#react-panel').open && $('#post-2 .reaction.mine')?.title==='user'"
                 )

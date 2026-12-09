@@ -2,20 +2,42 @@
 
 import json
 
-PALETTE = {
-    "👍": "Thumbs up",
-    "👎": "Thumbs down",
-    "👀": "Eyes",
-    "✅": "Check",
-    "❌": "Cross",
-    "🤔": "Thinking",
-    "❤️": "Heart",
-    "😂": "Laugh",
-    "🎉": "Celebrate",
-    "🚀": "Rocket",
-    "🔥": "Fire",
-    "🙏": "Thanks",
+# Picker order, accessible labels and accepted shorthand share one source.
+CHOICES = {
+    "👍": ("Thumbs up", "+1 thumbsup thumbs_up thumbs-up"),
+    "👀": ("Eyes", "eyes"),
+    "✅": ("Check", "check white_check_mark"),
+    "🙏": ("Thanks", "thanks pray"),
+    "🎉": ("Celebrate", "tada celebrate hooray"),
+    "❤️": ("Heart", "heart"),
+    "🚀": ("Rocket", "rocket"),
+    "👎": ("Thumbs down", "-1 thumbsdown thumbs_down thumbs-down"),
+    "❌": ("Cross", "cross x cross_mark"),
+    "😕": ("Confused", "confused"),
+    "🤔": ("Thinking", "thinking thinking_face"),
+    "😄": ("Smile", "smile"),
+    "😂": ("Laugh", "laugh joy"),
+    "🔥": ("Fire", "fire"),
 }
+PALETTE = {emoji: label for emoji, (label, _) in CHOICES.items()}
+ALIASES = {
+    name: emoji for emoji, (_, names) in CHOICES.items() for name in names.split()
+}
+
+
+def normalize(value):
+    if value == "❤":
+        return "❤️"
+    if value in PALETTE:
+        return value
+    name = value.lower()
+    if name.startswith(":") and name.endswith(":"):
+        name = name[1:-1]
+    if name not in ALIASES:
+        raise ValueError(
+            "choose one of " + " ".join(PALETTE) + " or see react --help for names"
+        )
+    return ALIASES[name]
 
 
 def exists(db):
@@ -46,10 +68,7 @@ def get(db, i):
 
 
 def set_reaction(db, author, i, emoji, remove=False):
-    if emoji == "❤":
-        emoji = "❤️"
-    if emoji not in PALETTE:
-        raise ValueError("choose one of " + " ".join(PALETTE))
+    emoji = normalize(emoji)
     with db:
         db.execute("BEGIN IMMEDIATE")
         result = get(db, i)

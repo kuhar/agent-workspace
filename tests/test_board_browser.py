@@ -234,6 +234,122 @@ class BrowserTests(unittest.TestCase):
                     b.js("$('#post-22 .meta .ref').click()")
                     b.expect("$('#post-2.selected .reaction')")
 
+    def test_reaction_sort_and_mobile_counts(self):
+        cli = (
+            Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"
+        )
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, browser() as b:
+
+            def call(*args, actor="peer"):
+                return subprocess.check_output([cli, "--as", actor, *args], cwd=tmp)
+
+            db = json.loads(call("init", tmp))["db"]
+            call("issue", "create", "Alpha")
+            call("reply", "1", "Result", actor="other")
+            call(
+                "post",
+                "--type",
+                "submission",
+                "--title",
+                "Beta",
+                "Result",
+                "--progress",
+                "trial",
+                "fixed=4",
+                "ms=10",
+            )
+            call("issue", "create", "Gamma")
+            with contextlib.closing(sqlite3.connect(db)) as con, con:
+                con.executemany(
+                    "INSERT INTO posts(author,topic,body,root) VALUES('peer','Trial','Notes',?)",
+                    [(n,) for n in range(5, 31)],
+                )
+            for emoji in ("👀", "🤔"):
+                call("react", "1", emoji)
+            call("react", "2", "-1")
+            call("react", "2", "❌")
+            call("react", "3", "+1")
+            call("react", "3", "✅")
+            for who in ("a", "b", "c"):
+                call("react", "4", ":/", actor=who)
+            html = Path(tmp) / "snapshot.html"
+            call("serve", "--dump", html)
+            b.send(
+                "WebDriver:SetWindowRect", {"width": 390, "height": 900, "x": 0, "y": 0}
+            )
+
+            def select(order):
+                b.js(
+                    f"$('#sort').value='{order}';$('#sort').dispatchEvent(new Event('change'))"
+                )
+
+            with run(
+                cli, "serve", "--write", cwd=tmp, stdout=subprocess.PIPE, text=True
+            ) as server:
+                url = server.stdout.readline().strip()
+                for address in (html.as_uri(), url):
+                    b.open(address + "#page=2")
+                    b.expect("$('#bottom select')?.value==='2'")
+                    self.assertTrue(
+                        b.js("""
+                        return innerWidth<=620 && document.documentElement.scrollWidth<=innerWidth &&
+                          ['threads','feed','submissions','issues'].every((name,i)=>{
+                            const badge=$('#tab-'+name+' .num');
+                            return badge.offsetWidth>0 && +badge.textContent===[29,30,1,2][i];
+                          }) && !$('#legend').offsetHeight && $('#direction').textContent==='↑'
+                    """)
+                    )
+                    b.js("$('#direction').click()")
+                    b.expect(
+                        "$('#direction').textContent==='↓' && $('#direction').getAttribute('aria-label').startsWith('Lower')"
+                    )
+                    select("reactions")
+                    b.expect(
+                        "$('#bottom select').value==='1' && $('.thread .topic').textContent==='Alpha' && $('.thread .tally').textContent==='4'"
+                    )
+                    b.js("$('.thread .tally').click()")
+                    b.expect("$('#post-2.selected')")
+                    b.js("$('#back').click()")
+                    b.expect("$('.thread .tally')")
+                    select("positive")
+                    b.expect(
+                        "$('.thread .topic').textContent==='Beta' && $('.thread .tally').textContent==='2'"
+                    )
+                    b.open(address + "#q=Result&agent=other&sort=negative")
+                    b.expect(
+                        "$('#results').textContent==='1 thread' && $('.thread .tally').textContent==='2'"
+                    )
+                    b.open(address + "#view=feed&sort=reactions")
+                    b.expect(
+                        "$('.post')?.id==='post-4' && !$('#results').textContent.includes('Newest first')"
+                    )
+                    b.open(address + "#view=issues&sort=negative")
+                    b.expect(
+                        "$('.thread .topic')?.textContent==='Gamma' && $('.thread .tally').textContent==='3'"
+                    )
+
+                # A retraction changes counts without a new post. Ties use latest activity.
+                call("unreact", "4", "confused", actor="c")
+                b.expect(
+                    "$('.thread .topic').textContent==='Gamma' && $('.thread .tally').textContent==='2'"
+                )
+                b.js("$('.thread .tally').focus()")
+                call("unreact", "4", "😕", actor="b")
+                b.expect(
+                    "!$('#updates').hidden && $('#updates').textContent.includes('Reactions') && document.activeElement===$('.thread .tally')"
+                )
+                b.js("$('#updates').focus(); window.scrollTo(0,0)")
+                call("reply", "4", "Checked again")
+                b.expect(
+                    "document.activeElement===$('#updates') && $('#updates').textContent.includes('new post')"
+                )
+                b.js("$('#updates').click()")
+                b.expect(
+                    "$('.thread .topic').textContent==='Alpha' && $('#updates').hidden"
+                )
+                select("")
+                b.expect("$('.thread .topic').textContent==='Gamma' && !$('.tally')")
+
     def test_thread_types_and_pr_reviews(self):
         cli = (
             Path(__file__).resolve().parents[1] / "skills/agent-board/scripts/board.py"

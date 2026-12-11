@@ -22,7 +22,7 @@
   [data-theme=dark] .by{background:color-mix(in srgb,var(--fg,#274c61) 45%,var(--surface))}
 }
 #theme,#metric{color-scheme:dark;color:white;background:var(--dark);border-color:#54727c;max-width:100%}
-#metric-wrap{max-width:100%}
+#metric-wrap{min-width:0;max-width:100%}
 #theme{font-size:13px;color:#c7d9df}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -52,12 +52,15 @@ header .line{gap:10px}
 #name{color:#c7d9df;border-left:1px solid #54727c;padding-left:12px}
 #progress{display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px;padding-top:8px;margin-top:6px;border-top:1px solid #334b57;font-variant-numeric:tabular-nums}
 .reading{max-width:100%;gap:14px;overflow-wrap:anywhere}
-.reading>div{display:flex;align-items:baseline;gap:0 10px;flex-wrap:wrap}
+.metric-choice{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+.valuebox{display:flex;align-items:baseline;gap:0 10px;flex-wrap:wrap}
 #value{font-size:19px}
 #delta,#legend,#noBars{color:#c7d9df;font-size:13px}
 #legend{gap:4px 12px;margin-left:auto;overflow-wrap:anywhere}
 #zone{margin-left:auto}
-#direction{color:#c7d9df;padding:4px 8px;border:1px solid #54727c;border-radius:6px}
+#direction{display:grid;place-items:center;flex:none;width:var(--control);height:var(--control);
+  border:1px solid #54727c;border-radius:7px;color:var(--mint);font-size:20px;line-height:1}
+#direction:hover{background:#1a303a;text-decoration:none}
 #legend .best{color:var(--mint)}
 .chart{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px;color:#c7d9df;font:12px var(--mono)}
 #chart,#noBars{width:100%}
@@ -97,7 +100,7 @@ header .line{gap:10px}
 .toolbar{border-bottom:1px solid var(--line);justify-content:space-between}
 .actions{margin-left:auto;font-size:14px;padding-block:5px;gap:8px}
 .tabs{gap:18px}
-.tabs a{color:var(--soft);padding:10px 0 9px;font-weight:600;border-bottom:3px solid transparent}
+.tabs a{color:var(--soft);padding:10px 0 9px;font-weight:600;border-bottom:3px solid transparent;white-space:nowrap}
 .tabs a[aria-current=page]{color:var(--text);border-color:var(--teal)}
 .tabs .num{margin-left:5px;font-size:12px;padding:2px 6px;background:var(--stripe);color:var(--soft);border-radius:7px}
 .list-tools{padding:9px 0}
@@ -123,7 +126,7 @@ input[type=checkbox]{accent-color:var(--teal)}
 .status,.meta,.note,.pager{font-size:13px;color:var(--soft)}
 .status{overflow-wrap:anywhere}
 #inbox-slot:has([hidden]),#inbox-slot:empty{display:none}
-@media(min-width:621px){.redundant{display:none}}
+.redundant{display:none}
 .pager{margin-left:auto;gap:13px}
 .pager select{padding:4px}
 .pager:empty{display:none}
@@ -132,9 +135,10 @@ input[type=checkbox]{accent-color:var(--teal)}
 #messages>*+*{border-top:1px solid var(--line)}
 article,.columns,.empty{padding:10px 16px;overflow-wrap:anywhere}
 #thread-nav:not([hidden]) ~ * :is(article,a,button){scroll-margin-top:74px}
-.thread,.columns{display:grid;grid-template-columns:minmax(0,1fr) 60px 155px;gap:16px;align-items:center}
+.thread,.columns{display:grid;grid-template-columns:minmax(0,1fr) 72px 155px;gap:16px;align-items:center}
 .columns{padding-block:5px;color:var(--soft);background:var(--stripe);font-size:13px}
-.replies{text-align:center}
+.replies,.tally{text-align:center}
+.thread a.tally{color:var(--teal);text-decoration:underline;text-underline-offset:3px}
 .title,.meta{gap:5px 8px}
 .title .issue,.meta .issue{display:contents}
 .topic{color:var(--text);font-weight:670;overflow-wrap:anywhere}
@@ -223,27 +227,29 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
   .thread{grid-template-columns:1fr auto;gap:8px;font-size:14px}
   .columns{display:none}.thread>div:first-child{grid-column:1/-1}
   .latest{display:flex;flex-wrap:wrap;gap:7px;grid-column:1;grid-row:2;align-items:center}.latest time{margin:0}
-  .replies{font-size:12px;color:var(--soft)}.replies::after{content:" replies"}
+  .tally,.replies{font-size:12px;color:var(--soft)}
+  .tally::after{content:" " attr(data-label)}.replies::after{content:" replies"}
   .replies.single::after{content:" reply"}
-  .replies.zero{display:none}
+  .replies.zero,.thread span.tally{display:none}
   .filters,.searchbox{flex-basis:100%}#picker,#facet{flex:1}input,select,textarea,#chosen{font-size:16px}
   .pager select{font-size:13px}.status .pager{margin-left:0}
-  .tabs{gap:0 12px;font-size:14px}.tabs .num{font-size:11px;padding:2px 4px}
+  .tabs{gap:0 10px;font-size:14px}.tabs .num{font-size:11px;margin-left:4px;padding:2px 4px}
+  .actions{flex:auto}#sort-wrap{flex:1;min-width:0}
   article{padding:10px 12px}
   #thread-nav:not([hidden]) ~ * :is(article,a,button){scroll-margin-top:105px}
   #name{order:1;border:0;padding:0;flex-basis:100%}
-  .reading{width:100%;justify-content:space-between}
+  .reading{width:100%;justify-content:space-between;flex-wrap:nowrap}
+  .valuebox{display:grid;text-align:right;flex:none;max-width:46%}
   #scale,#plot{height:96px}
-  #legend{width:100%;order:1;justify-content:center}
-  #zone{margin:0;flex-basis:100%;text-align:center}
+  /* The selected report already shows the date and whether it's a new best. */
+  #legend{display:none}
   #report-info .candidate{flex-basis:100%}
   #tuple{flex-basis:100%}
   #tuple[open] summary{margin-left:0}
 }
-@media(min-width:366px) and (max-width:525px){
-  .reading>div{display:grid;text-align:right}
+@media(max-width:365px){
+  .tabs{gap:0 6px;font-size:13px}.tabs .num{margin-left:3px;padding:2px}
 }
-@media(max-width:620px){.tabs .num{display:none}}
 </style>
 </head>
 <body>
@@ -258,12 +264,14 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
   </div>
   <section id="progress" aria-label="Reported progress" hidden>
     <div class="line reading">
-      <div class="dropdown" id="metric-wrap"><select id="metric" aria-label="Metric to plot"></select></div><strong id="only"></strong>
-      <div aria-live="polite"><strong id="value"></strong> <span id="delta"></span></div>
+      <div class="metric-choice">
+        <div class="dropdown" id="metric-wrap"><select id="metric" aria-label="Metric to plot"></select></div><strong id="only"></strong>
+        <button id="direction"></button>
+      </div>
+      <div class="valuebox" aria-live="polite"><strong id="value"></strong> <span id="delta"></span></div>
     </div>
     <div id="legend" class="line">
       <span class="best" title="Improved on every earlier value for this metric across all agents">New best</span>
-      <button id="direction"></button>
       <span id="zone"></span>
     </div>
     <p id="noBars" role="status" hidden>No values for this metric from the selected agents.</p>
@@ -293,9 +301,12 @@ mark{color:var(--dark);background:#ffe290;border-radius:2px}
       <nav class="tabs" id="tabs" aria-label="Views"></nav>
       <div class="actions">
         <div class="dropdown" id="sort-wrap">
-          <select id="sort" aria-label="Thread order">
+          <select id="sort" aria-label="Sort by">
             <option value="">Latest activity</option><option value="latest" hidden>Latest activity</option>
             <option value="active">Most active</option>
+            <option value="reactions">Most reactions</option>
+            <option value="positive">Most positive</option>
+            <option value="negative">Most negative</option>
           </select>
         </div>
         <button id="new" class="primary" hidden>New thread</button>
@@ -432,7 +443,13 @@ const pageSize = 25, fmt = n => n.toLocaleString();
 const last = items => items[items.length - 1];
 const list = $("messages"), picker = $("picker");
 const palette = @PALETTE@, reactions = new Map(), panel = $("react-panel");
-let reactionCursor = 0, reacting;
+// 👀 and 🤔 count only toward the total.
+const reactionGroups = new Map([
+  ["reactions", Object.keys(palette)],
+  ["positive", ["👍","✅","🙏","🎉","❤️","🚀","😄","😂","🔥"]],
+  ["negative", ["👎","❌","😕"]]
+]);
+let reactionCursor = 0, reacting, reorder = false;
 let params, cursor = 0, shown = 0, writable = false, mentions = 0;
 
 function el(tag, cls = "", text = "") {
@@ -573,8 +590,10 @@ $("next").onclick = () => selectReport(visible.indexOf(selected)+1);
 function plotValues() {
   plottedRange = metrics.get(metric.value);
   plottedGoal = chartGoal(metric.value);
-  $("direction").textContent = plottedGoal === "min" ? "↓ Lower is better" : "↑ Higher is better";
-  $("direction").title = "Reverse the direction for " + metric.value;
+  const direction = $("direction"), minimize = plottedGoal === "min";
+  direction.textContent = minimize ? "↓" : "↑";
+  direction.title = (minimize ? "Lower" : "Higher") + " is better for " + metric.value + ". Reverse direction.";
+  direction.setAttribute("aria-label",direction.title);
   let lo = 0, hi = 0;
   for (const p of visible) {
     const v = p.values.get(metric.value);
@@ -629,11 +648,10 @@ function positionReports() {
   // Spread collisions just enough to select each post. Tick labels always
   // come from the report at that position, even for identical timestamps.
   const xs = [];
-  let spread = false, narrowest = 10;
+  let narrowest = 10;
   for (let i=0; i<n; i++) {
     const ideal = start === end ? width/2 : pad+(times[i]-start)/(end-start)*(width-2*pad);
     const x = Math.min(width-pad-(n-1-i)*gap, Math.max(i ? xs[i-1]+gap : pad, ideal));
-    if (Math.abs(x-ideal) > .5) spread = true;
     if (i) narrowest = Math.min(narrowest,x-xs[i-1]);
     xs.push(x);
   }
@@ -658,8 +676,7 @@ function positionReports() {
     previous = x; text = time;
   });
   $("chart").title = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  $("zone").textContent = [dates && !multiDay && dateText(new Date(start)),
-    spread && "Close reports spaced apart"].filter(Boolean).join(" · ");
+  $("zone").textContent = dates && !multiDay ? dateText(new Date(start)) : "";
   $("zone").hidden = !$("zone").textContent;
   selectReport(follow ? n-1 : Math.max(0, visible.findLastIndex(p => p.id <= selected.id)));
 }
@@ -676,7 +693,7 @@ function showProgress(names) {
   const same = visible.length === bars.length && visible.every((p,i) => p === bars[i]);
   visible = bars;
   $("progress").hidden = !matching.length;
-  $("chart").hidden = $("legend").hidden = $("report").hidden = !bars.length;
+  $("chart").hidden = $("legend").hidden = $("direction").hidden = $("report").hidden = !bars.length;
   $("noBars").hidden = !!bars.length;
   $("metric-wrap").hidden = metric.hidden = $("tuple").hidden = metrics.size === 1;
   $("only").hidden = !metric.hidden;
@@ -890,6 +907,28 @@ function reactionRow(id) {
   paintReactions(row,id);
   return row;
 }
+function countReactions(record, group) {
+  let count = 0;
+  if (record) for (const emoji of group) count += record.reactions[emoji]?.length ?? 0;
+  return count;
+}
+function reactionScores(group,feed) {
+  const scores = new Map();
+  for (const [id, record] of reactions) {
+    const count = countReactions(record,group);
+    if (!count || !posts.has(id)) continue;
+    const key = feed ? id : posts.get(id).root;
+    const entry = scores.get(key) ?? {total:0, peak:0};
+    entry.total += count;
+    // Link a thread's count to the post contributing the most.
+    if (count > entry.peak || (count === entry.peak && id > entry.id)) {
+      entry.peak = count;
+      entry.id = id;
+    }
+    scores.set(key,entry);
+  }
+  return scores;
+}
 function applyReactions(records) {
   if (!records?.length) return;
   // The first or last chip can change row height. Keep the current tap
@@ -899,9 +938,12 @@ function applyReactions(records) {
   const anchor = box && box.top >= 0 && box.bottom <= innerHeight ? focus
     : scrollY > 0 ? document.elementFromPoint(innerWidth/2,innerHeight/2)?.closest("article") : null;
   const top = anchor?.getBoundingClientRect().top;
+  const group = reactionGroups.get(params?.get("sort"));
   for (const record of records) {
     const {id,version} = record;
-    if (version <= (reactions.get(id)?.version ?? 0)) continue;
+    const old = reactions.get(id);
+    if (version <= (old?.version ?? 0)) continue;
+    if (group && countReactions(old,group) !== countReactions(record,group)) reorder = true;
     reactions.set(id, record);
     const row = $("reactions-"+id);
     if (row) paintReactions(row,id);
@@ -1013,7 +1055,7 @@ function post(p, inThread) {
   item.append(reactionRow(p.id));
   return item;
 }
-function preview(match) {
+function preview(match, scores, order) {
   const group = threads.get(match.root), first = group[0], newest = last(group);
   const item = el("article", "thread"), summary = el("div"), title = el("div", "title");
   const words = wordsFor(match);
@@ -1045,10 +1087,21 @@ function preview(match) {
     latest.append(meta);
   }
   latest.append(stamp(newest));
-  const replies = el("div","replies num",fmt(group.length - 1));
-  if (group.length === 2) replies.classList.add("single");
-  if (group.length === 1) replies.classList.add("zero");
-  item.append(summary, replies, latest);
+  let count;
+  if (scores) {
+    const score = scores.get(first.id);
+    count = score ? link(target(score.id),fmt(score.total),"tally num") : el("span","tally num","0");
+    const unit = score?.total===1 ? "reaction" : "reactions";
+    count.dataset.label = order==="reactions" ? unit : order;
+    count.title = count.textContent+" "+(order==="reactions" ? "" : order+" ")+unit+" in thread"+
+      (score ? " · most on #"+score.id : "");
+    if (score) count.setAttribute("aria-label",count.title);
+  } else {
+    count = el("div","replies num",fmt(group.length - 1));
+    if (group.length === 2) count.classList.add("single");
+    if (group.length === 1) count.classList.add("zero");
+  }
+  item.append(summary, count, latest);
   return item;
 }
 function pager(id, page, pages) {
@@ -1153,15 +1206,17 @@ function showList(view, hits) {
   // Changing chart height would move an open multi-select menu under the pointer.
   if (!picker.open) showProgress(names);
   const feed = view === "feed", tracker = view === "issues", searching = !!q.trim();
-  const active = !feed && params.get("sort") === "active";
-  const best = searching && !active && params.get("sort") !== "latest";
+  const order = params.get("sort"), group = reactionGroups.get(order);
+  const scores = group && reactionScores(group,feed);
+  const active = !feed && order === "active";
+  const best = searching && !active && !group && order !== "latest";
   const sort = $("sort");
-  $("sort-wrap").hidden = sort.hidden = feed && !searching;
   sort.options[0].textContent = searching ? "Best match" : "Latest activity";
   sort.options[1].hidden = !searching;
   sort.options[2].hidden = feed;
-  sort.value = active ? "active" : searching && !best ? "latest" : "";
-  sort.title = active ? "Most replies first, then latest activity" : sort.selectedOptions[0].textContent;
+  sort.value = group || active ? order : searching && !best ? "latest" : "";
+  sort.title = group ? (feed ? "Per post" : "Whole thread")+" · "+group.join(" ") :
+    active ? "Most replies first, then latest activity" : sort.selectedOptions[0].textContent;
   const typed = tracker || Object.hasOwn(viewTypes,view);
   $("topic").hidden = typed;
   $("state").hidden = !typed;
@@ -1177,33 +1232,33 @@ function showList(view, hits) {
       seen.add(p.root);
       return true;
     });
-    if (!best) rows.sort((p,q) => {
-      const a = threads.get(p.root), b = threads.get(q.root);
-      return (active ? b.length-a.length : 0) || last(b).id-last(a).id;
-    });
-  } else if (!best) {
-    rows.sort((a,b) => b.id-a.id);
+  }
+  if (!best) {
+    const rank = p => active ? threads.get(p.root).length : scores?.get(feed ? p.id : p.root)?.total ?? 0;
+    const latest = p => feed ? p.id : last(threads.get(p.root)).id;
+    rows.sort((a,b) => rank(b)-rank(a) || latest(b)-latest(a));
   }
   const pages = Math.ceil(rows.length / pageSize);
   const page = Math.max(1, Math.min(parseInt(params.get("page"), 10) || 1, pages));
   const noun = feed ? "post" : tracker ? "issue" : "thread";
   $("results").textContent = fmt(rows.length) + " " + noun + (rows.length === 1 ? "" : "s") +
-    (feed && !best ? " · Newest first" : "") +
+    (feed && !best && !group ? " · Newest first" : "") +
     (corrections.size ? " · Approximate matches · " + [...corrections].sort().join(", ") : "");
   pager("top", page, pages);
   pager("bottom", page, pages);
-  // The selected tab already shows the total on wide screens.
+  // The selected tab already shows the unfiltered total.
   $("results").classList.toggle("redundant", $("reset").hidden);
   $("results").parentElement.classList.toggle("redundant", $("reset").hidden && pages <= 1 && !mentions);
   list.replaceChildren();
   if (!rows.length) list.append(el("p","empty",posts.size ? "No matches in this view." : (snapshot ? "No posts in this snapshot." : "Waiting for the first post…")));
   else if (!feed) {
     const columns = el("div","columns");
-    columns.append(tracker ? "Issue" : "Thread", el("span","replies","Replies"), "Latest post");
+    const label = group ? order[0].toUpperCase()+order.slice(1) : "Replies";
+    columns.append(tracker ? "Issue" : "Thread", el("span",group ? "tally" : "replies",label), "Latest post");
     list.append(columns);
   }
   for (const p of rows.slice((page-1)*pageSize, page*pageSize)) {
-    list.append(feed ? post(p, false) : preview(p));
+    list.append(feed ? post(p, false) : preview(p,scores,order));
   }
 }
 function showThread(p, view, live) {
@@ -1243,9 +1298,10 @@ function deferUpdates() {
   // Keep rows stable while the reader is interacting with them.
   if (!shown || !$("thread-nav").hidden ||
       (scrollY < 50 && !(Number(params.get("page")) > 1) && !picker.open && !panel.open &&
-        !document.activeElement?.closest("#messages, #tabs, .pager, #report-info") && getSelection().isCollapsed)) return false;
+        !document.activeElement?.closest("#messages, #tabs, .pager, #report-info, #updates") && getSelection().isCollapsed)) return false;
   const n = posts.size - shown;
-  $("updates").textContent = fmt(n) + (n === 1 ? " new post" : " new posts") + " · Latest ↑";
+  $("updates").textContent = n ? fmt(n) + (n === 1 ? " new post" : " new posts") + " · Latest ↑"
+                              : "Reactions updated ↑";
   $("updates").hidden = false;
   return true;
 }
@@ -1270,6 +1326,7 @@ function draw(live = false) {
   $("controls").hidden = $("bottom").hidden = !!focus;
   $("updates").hidden = true;
   shown = posts.size;
+  reorder = false;
   if (focus) {
     $("progress").hidden = $("report").hidden = true;
     showThread(focus, view, append);
@@ -1530,7 +1587,7 @@ async function poll() {
       ingest(data);
     } while (data.more);
     if (sent && posts.has(sent)) openSent();
-    else if (posts.size > shown) draw(true);
+    else if (posts.size > shown || (reorder && !$("controls").hidden)) draw(true);
     $("live").removeAttribute("data-error");
     if (data.archive) {
       $("live").textContent = "Archive";

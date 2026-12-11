@@ -13,7 +13,7 @@ CHOICES = {
     "🚀": ("Rocket", "rocket"),
     "👎": ("Thumbs down", "-1 thumbsdown thumbs_down thumbs-down"),
     "❌": ("Cross", "cross x cross_mark"),
-    "😕": ("Confused", "confused"),
+    "😕": ("Confused", "confused :/"),
     "🤔": ("Thinking", "thinking thinking_face"),
     "😄": ("Smile", "smile"),
     "😂": ("Laugh", "laugh joy"),

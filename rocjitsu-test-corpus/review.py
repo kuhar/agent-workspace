@@ -99,16 +99,19 @@ def get_pr(number: int, requested_head: str = ""):
     data = json.loads(
         command(
             "gh",
-            "pr",
-            "view",
-            number,
-            "--repo",
-            REPOSITORY,
-            "--json",
-            "number,url,headRefName,headRefOid,baseRefName,baseRefOid,state,isDraft",
+            "api",
+            f"repos/{REPOSITORY}/pulls/{number}",
+            "--jq",
+            """{
+              number, url: .html_url, headRefName: .head.ref, headRefOid: .head.sha,
+              baseRefName: .base.ref, baseRefOid: .base.sha, isDraft: .draft,
+              state: (if .merged then "MERGED" else (.state | ascii_upcase) end)
+            }""",
             capture=True,
         )
     )
+    if data["number"] != number:
+        raise ReviewError("unexpected PR number from GitHub")
     if data["state"] not in {"OPEN", "CLOSED", "MERGED"} or not isinstance(data["isDraft"], bool):
         raise ReviewError("invalid PR state from GitHub")
     if os.environ.get("REVIEW_QUEUE_MANUAL_INCLUDE") != "1" and (

@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import curator, models, polling, runtime, session as sess, store, validation
@@ -340,6 +341,24 @@ def cmd_kill_agents(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _pull_start_comments(session_dir, session_obj):
+    """Retry a queued, read-only comment fetch once after a confirmed quota reset."""
+    from . import gh, gh_pull
+
+    try:
+        return gh_pull.pull_comments(session_dir, session_obj)
+    except gh.GraphQLQuotaExceeded as error:
+        wait = error.reset_at - int(time.time())
+        if not 0 <= wait <= 3600:
+            raise
+        # Thread resolutions are fetched before any comment changes are applied.
+        # Re-read the complete set after waiting so REST comments are fresh too.
+        print(f"GitHub GraphQL quota exhausted. Waiting {wait + 2}s before retrying "
+              "review comments once.", file=sys.stderr, flush=True)
+        time.sleep(wait + 2)
+    return gh_pull.pull_comments(session_dir, session_obj)
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     """Initialize a PR review from `.peanut-review.json` and launch agents."""
     try:
@@ -474,9 +493,8 @@ def cmd_start(args: argparse.Namespace) -> int:
             return 1
         print(created_dir)
 
-    from . import gh_pull
     try:
-        pull_result = gh_pull.pull_comments(session_dir, session_obj)
+        pull_result = _pull_start_comments(session_dir, session_obj)
     except (ValueError, gh.GhError) as e:
         print(f"Error: could not fetch GitHub comments: {e}", file=sys.stderr)
         return 1

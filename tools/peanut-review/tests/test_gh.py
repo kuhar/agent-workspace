@@ -2373,3 +2373,110 @@ def test_gh_push_verdict_dry_run(gh_shim, tmp_path):
     assert rc == 0
     assert "[dry-run] APPROVE" in out.getvalue()
     assert gh_shim.calls() == []
+
+
+def test_queue_fetch_pr_info_uses_rest_with_pinned_commits(gh_shim, monkeypatch):
+    monkeypatch.setenv("REVIEW_QUEUE_PROTOCOL", "1")
+    pr = {
+        "number": 42, "html_url": "https://github.com/acme/foo/pull/42",
+        "title": "Change", "body": None, "base": {"sha": "a"*40},
+        "head": {"sha": "b"*40, "ref": "topic"},
+    }
+    gh_shim.set_fixtures([{"match": ["api", "repos/acme/foo/pulls/42"],
+                           "stdout": json.dumps(pr)}])
+    info = gh.fetch_pr_info("acme/foo", 42)
+    assert (info.url, info.body, info.head_ref_name) == (pr["html_url"], "", "topic")
+    assert (info.base_sha, info.head_sha) == ("a"*40, "b"*40)
+    assert len(gh_shim.calls()) == 1
+
+
+def test_no_graphql_for_empty_inline_comments(gh_shim, tmp_path):
+    sd = _make_gh_session(tmp_path)
+    gh_shim.set_fixtures([
+        {"match": ["api", "repos/acme/foo/pulls/42/comments"], "stdout": "[]"},
+        {"match": ["api", "repos/acme/foo/issues/42/comments"], "stdout": "[]"},
+    ])
+    assert main(["--session", sd, "gh-pull"]) == 0
+    assert all("graphql" not in call["argv"] for call in gh_shim.calls())
+
+
+@pytest.mark.parametrize("remaining,reset,queued,retries", [
+    (0, 1100, True, 1), (1, 1100, True, 0), (0, 900, True, 0),
+    (0, 5000, True, 0), (0, 1100, False, 0), (0, "invalid", True, 0),
+])
+def test_quota_wait_only_on_confirmed_queue_reset(
+    gh_shim, monkeypatch, remaining, reset, queued, retries,
+):
+    from peanut_review import cli, gh_pull
+    if queued:
+        monkeypatch.setenv("REVIEW_QUEUE_PROTOCOL", "1")
+    else:
+        monkeypatch.delenv("REVIEW_QUEUE_PROTOCOL", raising=False)
+    gh_shim.set_fixtures([{
+        "match": ["api", "graphql"], "rc": 1, "stderr": "gh: API rate limit already exceeded",
+        "stdout": f"HTTP/2.0 200 OK\nX-Ratelimit-Resource: graphql\n"
+                  f"X-Ratelimit-Remaining: {remaining}\nX-Ratelimit-Reset: {reset}\n\n{{}}",
+    }])
+    def fetch(*_args):
+        return gh.fetch_review_thread_resolutions("acme/foo", 42)
+
+    monkeypatch.setattr(gh_pull, "pull_comments", fetch)
+    with patch.object(cli, "time") as clock:
+        clock.time.return_value = 1000
+        sleep = clock.sleep
+        with pytest.raises(gh.GhError, match="rate limit"):
+            cli._pull_start_comments("session", None)
+    assert len(gh_shim.calls()) == 1 + retries
+    if retries:
+        sleep.assert_called_once_with(102)
+    else:
+        sleep.assert_not_called()
+
+
+def test_queue_graphql_success_with_headers(gh_shim, monkeypatch):
+    monkeypatch.setenv("REVIEW_QUEUE_PROTOCOL", "1")
+    gh_shim.set_fixtures([{
+        "match": ["api", "graphql", "--include"],
+        "stdout": 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 1\r\n\r\n{"data":{"ok":true}}',
+    }])
+    assert gh._graphql("query", {}) == {"data": {"ok": True}}
+
+
+def test_queued_pull_reloads_comments_after_reset_without_partial_import(gh_shim, tmp_path, monkeypatch):
+    from peanut_review import cli
+
+    monkeypatch.setenv("REVIEW_QUEUE_PROTOCOL", "1")
+    sd = _make_gh_session(tmp_path)
+    comment = {
+        "id": 100, "user": {"login": "octocat"}, "path": "src/x.py", "line": 10,
+        "html_url": "https://h/c/100", "commit_id": "abc",
+    }
+
+    def replies(body):
+        return [
+            {"match": ["api", "repos/acme/foo/pulls/42/comments"],
+             "stdout": json.dumps([dict(comment, body=body)])},
+            {"match": ["api", "repos/acme/foo/issues/42/comments"], "stdout": "[]"},
+        ]
+
+    gh_shim.set_fixtures(replies("old") + [{
+        "match": ["api", "graphql", "--include"], "rc": 1,
+        "stderr": "gh: API rate limit already exceeded",
+        "stdout": "HTTP/2.0 200 OK\r\nX-Ratelimit-Resource: graphql\r\n"
+                  "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1100\r\n\r\n{}",
+    }])
+
+    def after_reset(seconds):
+        assert seconds == 102
+        assert not store.read_all_comments(sd)
+        gh_shim.set_fixtures(replies("updated"))
+
+    with patch.object(cli, "time") as clock:
+        clock.time.return_value = 1000
+        clock.sleep.side_effect = after_reset
+        result = cli._pull_start_comments(sd, sess.load_session(sd))
+        clock.sleep.assert_called_once()
+    assert result.new_anchored == 1
+    [imported] = store.read_all_comments(sd)
+    assert imported.body == "updated"
+    assert not imported.versions

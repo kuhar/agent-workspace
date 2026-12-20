@@ -56,7 +56,9 @@ use a full GitHub PR URL; the error lists the matching repositories.
 A failed lookup also prevents resolution until it succeeds or you supply a URL.
 
 The scheduler polls once at startup, every configured interval (120 seconds by
-default), and immediately after a review job finishes. The GitHub query discovers
+default), and when a review job finishes. Completion requests within 30 seconds
+of the start of a poll share one follow-up refresh. Shorter configured intervals
+still apply, and pressing `g` bypasses this delay. The GitHub query discovers
 PRs; once discovered, they remain tracked after pending review requests disappear,
 including after another team member submits a review. Later pushes are still
 picked up. Automatically discovered PRs that merge, close, become drafts, or no
@@ -89,6 +91,18 @@ counts other approving accounts. `You –` means no current personal approval;
 `Approvals ?` means the queue has not fetched that information yet. The values
 refresh on each poll and with `g`, using GitHub's latest opinionated reviews
 so comments do not replace approvals and dismissed approvals do not count.
+The queue requests approvals for up to 25 listed PRs per GraphQL query to
+reduce quota usage. For PRs outside the discovery results, it fetches PR
+details and approvals together in batches of the same size. It fetches
+additional review pages separately for each PR. When a base or head changes,
+the queue reads the changed files over REST and verifies the head, base, and
+file count again in groups of up to 25 before caching the results.
+
+Both launchers use REST to check the requested revision independently of the
+GraphQL discovery quota. Peanut also uses REST for queued PR metadata. If a
+review needs inline thread state and GitHub reports an exhausted GraphQL
+quota with a reset within an hour, Peanut waits for that reset and retries
+the read once. The job retains its slot and build during the wait.
 
 Drag the separator above the bottom activity pane up or down to resize it.
 `Alt+Up` and `Alt+Down` grow or shrink it one row at a time. Scroll over the

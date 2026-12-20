@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -223,6 +224,8 @@ class FileGitHub(GitHubClient):
 
     async def _run(self, *command: str) -> str:
         if command[:3] == ("gh", "api", "graphql"):
+            if "latestOpinionatedReviews" not in command[4]:
+                return json.dumps({"data": {"repository": {"pr42": self.item}}})
             return json.dumps(approval_payload(self.item["headRefOid"]))
         if command[:2] == ("gh", "api"):
             assert "--paginate" in command and "--slurp" in command
@@ -261,6 +264,95 @@ async def test_approvals_distinguish_viewer_and_other_current_approvers(project)
     client.nodes = [{"author": {"login": "alice"}, "state": "APPROVED"}]
     viewed = await client.view(project, 42)
     assert viewed.approved_by == ("alice",)  # Refresh on the same head removes old approvals.
+
+
+async def test_list_batches_approvals_in_order_and_paginates_only_one_pr(project):
+    client = FileGitHub([])
+    items = [dict(client.item, number=n, headRefOid=f"{n:040x}") for n in range(27, 0, -1)]
+    requests = []
+
+    async def run(*command):
+        if command[:3] == ("gh", "pr", "list"):
+            return json.dumps(items)
+        assert command[:3] == ("gh", "api", "graphql")
+        fields = re.findall(r"(\w+): pullRequest\(number: (\d+)\)", command[4])
+        requests.append([int(number) for _, number in fields])
+        pulls = {}
+        for key, number in reversed(fields):
+            second = "cursor=next" in command
+            if second:
+                assert fields == [("pullRequest", "12")]
+            login = "me" if second else f"user{number}"
+            data = approval_payload(
+                head=f"{int(number):040x}",
+                nodes=[{"author": {"login": login}, "state": "APPROVED"}],
+            )
+            pulls[key] = data["data"]["repository"]["pullRequest"]
+            if number == "12" and not second:
+                page = pulls[key]["latestOpinionatedReviews"]["pageInfo"]
+                page.update(hasNextPage=True, endCursor="next")
+        return json.dumps({"data": {"viewer": {"login": "me"}, "repository": pulls}})
+
+    client._run = run
+    records = (await client.list_project(project)).records
+    assert sorted(requests) == [[2, 1], [12], list(range(27, 2, -1))]
+    assert [r.number for r in records] == list(range(27, 0, -1))
+    for record in records:
+        expected = ("me", "user12") if record.number == 12 else (f"user{record.number}",)
+        assert record.approved_by == expected
+
+
+@pytest.mark.parametrize("failure", ["missing", "changed", "partial"])
+async def test_batch_rejects_incomplete_approvals(project, failure):
+    client = FileGitHub([])
+    payload = approval_payload()
+    repo = payload["data"]["repository"]
+    repo["pr42"] = repo.pop("pullRequest")
+    if failure != "missing":
+        repo["pr43"] = dict(repo["pr42"])
+    if failure == "changed":
+        repo["pr43"]["headRefOid"] = "b" * 40
+    if failure == "partial":
+        payload["errors"] = [{"message": "partial response"}]
+    client._run = AsyncMock(
+        side_effect=[json.dumps([client.item, dict(client.item, number=43)]), json.dumps(payload)]
+    )
+    with pytest.raises(GitHubError, match="cannot read approvals"):
+        await client.list_project(project)
+
+
+async def test_followups_batch_metadata_and_reviews_and_filter_open_paths(project):
+    from dataclasses import replace
+
+    project = replace(project, include_paths=("emulation/",))
+    client = FileGitHub([{"filename": "emulation/test.cpp"}])
+    payload = approval_payload(nodes=[{"author": {"login": "me"}, "state": "APPROVED"}])
+    repo = payload["data"]["repository"]
+    pull = repo.pop("pullRequest")
+    repo["pr42"] = dict(client.item, **pull, isDraft=False)
+    repo["pr43"] = dict(repo["pr42"], number=43, state="MERGED")
+    regular_run = client._run
+    queries = []
+
+    async def run(*command):
+        if command[:3] == ("gh", "api", "graphql") and "latestOpinionatedReviews" in command[4]:
+            queries.append(command[4])
+            return json.dumps(payload)
+        return await regular_run(*command)
+
+    client._run = run
+    records = await client.followups(project, {43, 42})
+    assert len(queries) == 1 and "baseRefOid changedFiles" in queries[0]
+    assert [(r.number, r.state) for r in records] == [(42, "OPEN"), (43, "MERGED")]
+    assert records[0].path_filter_passed and client.file_calls == 1
+    assert all(r.approved_by == ("me",) for r in records)
+    repo["pr43"]["number"] = 44
+    with pytest.raises(GitHubError, match="unexpected pull request number"):
+        await client.followups(project, {42, 43})
+    repo["pr43"]["number"] = 43
+    del repo["pr43"]["state"]
+    with pytest.raises(GitHubError, match="state"):
+        await client.followups(project, {42, 43})
 
 
 async def test_approvals_paginate_and_reject_partial_or_changed_responses(project):
@@ -369,8 +461,7 @@ async def test_capped_file_list_does_not_hide_missing_evidence_or_bad_data(proje
 
     project = replace(project, include_paths=("emulation/",))
     client = FileGitHub(
-        [{"filename": "emulation/foo.cpp"}]
-        + [{"filename": f"docs/{n}"} for n in range(2999)]
+        [{"filename": "emulation/foo.cpp"}] + [{"filename": f"docs/{n}"} for n in range(2999)]
     )
     client.item["changedFiles"] = 3019
     if failure == "no-match":
@@ -408,3 +499,45 @@ async def test_path_filter_fails_closed(project, failure):
     with pytest.raises(GitHubError):
         await client.list_project(project)
     assert not client._path_cache
+
+
+@pytest.mark.parametrize("failure", [None, "missing", "base", "count", "errors"])
+async def test_path_verification_batches_cache_misses_and_checks_all_revisions(project, failure):
+    import re
+    from dataclasses import replace
+
+    project = replace(project, include_paths=("emulation/",))
+    client = FileGitHub([{"filename": "emulation/foo.cpp"}])
+    items = [dict(client.item, number=n) for n in range(1, 27)]
+    regular_run = client._run
+    batches = []
+
+    async def run(*command):
+        if command[:3] != ("gh", "api", "graphql"):
+            return await regular_run(*command)
+        numbers = [int(n) for n in re.findall(r"pr(\d+): pullRequest", command[4])]
+        batches.append(numbers)
+        repo = {f"pr{n}": items[n - 1].copy() for n in numbers}
+        payload = {"data": {"repository": repo}}
+        if 26 in numbers:
+            if failure == "missing":
+                del repo["pr26"]
+            elif failure == "base":
+                repo["pr26"]["baseRefOid"] = "d" * 40
+            elif failure == "count":
+                repo["pr26"]["changedFiles"] = 2
+            elif failure == "errors":
+                payload["errors"] = [{"message": "partial response"}]
+        return json.dumps(payload)
+
+    client._run = run
+    if failure:
+        with pytest.raises(GitHubError):
+            await client._filter_records(project, items)
+        assert not client._path_cache
+    else:
+        records = await client._filter_records(project, items)
+        assert all(r.path_filter_passed for r in records)
+        assert await client._filter_records(project, items) == records
+    assert batches == [list(range(1, 26)), [26]]
+    assert client.file_calls == 26

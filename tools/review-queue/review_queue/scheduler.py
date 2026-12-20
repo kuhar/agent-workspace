@@ -87,6 +87,7 @@ class Scheduler:
         self._background: list[asyncio.Task[object]] = []
         self._job_tasks: dict[int, asyncio.Task[None]] = {}
         self._poll_now = asyncio.Event()
+        self._explicit_refresh = asyncio.Event()
         self._poll_lock = asyncio.Lock()
         self._stopping = False
         self._blocked_reason: str | None = None
@@ -266,9 +267,16 @@ class Scheduler:
     async def _poll_loop(self) -> None:
         while not self._stopping:
             self._poll_now.clear()
+            self._explicit_refresh.clear()
+            started = time.monotonic()
             await self.poll_once()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._poll_now.wait(), timeout=self.config.poll_seconds)
+                # Several reviews can finish together. Keep their refresh pending
+                # but let a manual refresh bypass the short coalescing window.
+                remaining = min(30, self.config.poll_seconds) - (time.monotonic() - started)
+                if remaining > 0:
+                    await asyncio.wait_for(self._explicit_refresh.wait(), timeout=remaining)
 
     async def poll_once(self) -> dict[str, PollOutcome | Exception]:
         async with self._poll_lock:
@@ -285,10 +293,7 @@ class Scheduler:
             present = set(poll.query_numbers)
             followups = set(self.db.poll_followups(project.name)) - present
             if followups:
-                extra = await asyncio.gather(
-                    *(self.github.view(project, number) for number in sorted(followups))
-                )
-                records.extend(extra)
+                records.extend(await self.github.followups(project, followups))
             outcome = self.db.apply_poll(
                 project,
                 records,
@@ -305,6 +310,7 @@ class Scheduler:
             raise GitHubError(str(error)) from error
 
     def request_refresh(self) -> None:
+        self._explicit_refresh.set()
         self._poll_now.set()
 
     async def _dispatch_loop(self) -> None:

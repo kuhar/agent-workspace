@@ -160,7 +160,12 @@ def test_pr_validation_rejects_changed_or_ineligible_head(
     if manual_include:
         monkeypatch.setenv("REVIEW_QUEUE_MANUAL_INCLUDE", "1")
         code = 75
-    monkeypatch.setattr(corpus, "command", lambda *args, **kwargs: json.dumps(pr))
+
+    def metadata(*args, **kwargs):
+        assert args[:4] == ("gh", "api", "repos/ROCm/rocjitsu-test-corpus/pulls/43", "--jq")
+        return json.dumps(pr)
+
+    monkeypatch.setattr(corpus, "command", metadata)
     if manual_include or code == 75:
         assert corpus.get_pr(43, pr["headRefOid"]) == pr
     with pytest.raises(corpus.ReviewError) as failure:

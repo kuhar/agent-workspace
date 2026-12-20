@@ -206,8 +206,6 @@ def pull_comments(
     review_comments = gh.fetch_review_comments(ghpr.repo, ghpr.number)
     issue_comments = gh.fetch_issue_comments(ghpr.repo, ghpr.number)
     pr_reviews = gh.fetch_pr_reviews(ghpr.repo, ghpr.number)
-    review_threads = gh.fetch_review_thread_resolutions(ghpr.repo, ghpr.number)
-    resolution_by_ext = _thread_resolution_by_comment_id(review_threads)
 
     local_by_ext: dict[str, models.Comment] = {}
     for c in store.read_all_comments(session_dir):
@@ -218,6 +216,15 @@ def pull_comments(
             local_by_ext.setdefault(
                 _external_key(c.external_source, c.external_id), c,
             )
+
+    # Resolution state only applies to inline comments, including previously
+    # imported comments that may no longer appear in the REST response.
+    review_threads = []
+    if review_comments or any(
+        c.external_source == "github" and c.file for c in local_by_ext.values()
+    ):
+        review_threads = gh.fetch_review_thread_resolutions(ghpr.repo, ghpr.number)
+    resolution_by_ext = _thread_resolution_by_comment_id(review_threads)
 
     result = PullResult()
     new_root_ext_ids: set[str] = set()

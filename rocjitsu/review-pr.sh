@@ -229,11 +229,22 @@ queue_validate_wrapper() {
   export REVIEW_QUEUE_WRAPPER REVIEW_QUEUE_ROOT
 }
 
+# The queue already knows the PR number. Keep launch checks on the REST
+# budget so discovery cannot exhaust the quota for these exact-head reads.
+queue_pr_metadata() {
+  gh api "repos/$RESOLVED_REPO/pulls/$RESOLVED_NUMBER" --jq '{
+    number, title, url: .html_url, updatedAt: .updated_at,
+    headRefName: .head.ref, headRefOid: .head.sha,
+    baseRefName: .base.ref, baseRefOid: .base.sha,
+    state: (if .merged then "MERGED" else (.state | ascii_upcase) end),
+    isDraft: .draft
+  }'
+}
+
 queue_resolve_pr() {
   local spec="$1"
   resolve_spec "$spec"
-  QUEUE_PR_JSON="$(gh pr view "$RESOLVED_NUMBER" --repo "$RESOLVED_REPO" \
-    --json number,url,headRefName,headRefOid,state,isDraft)"
+  QUEUE_PR_JSON="$(queue_pr_metadata)"
   QUEUE_PR_NUMBER="$(jq -r '.number' <<<"$QUEUE_PR_JSON")"
   QUEUE_PR_URL="$(jq -r '.url' <<<"$QUEUE_PR_JSON")"
   QUEUE_HEAD_SHA="$(jq -r '.headRefOid' <<<"$QUEUE_PR_JSON")"
@@ -514,8 +525,12 @@ echo
 phase_start "Inspect PR"
 
 resolve_spec "$PR_SPEC"
-PR_JSON="$(gh pr view "$RESOLVED_NUMBER" --repo "$RESOLVED_REPO" \
-  --json number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,updatedAt)"
+if [[ "${REVIEW_QUEUE_PROTOCOL:-}" == 1 ]]; then
+  PR_JSON="$(queue_pr_metadata)"
+else
+  PR_JSON="$(gh pr view "$RESOLVED_NUMBER" --repo "$RESOLVED_REPO" \
+    --json number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,updatedAt)"
+fi
 
 PR_NUMBER="$(jq -r '.number' <<<"$PR_JSON")"
 PR_TITLE="$(jq -r '.title' <<<"$PR_JSON")"

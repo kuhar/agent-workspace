@@ -148,7 +148,11 @@ def test_rocjitsu_adapter_checks_eligibility_and_head_before_setup(
     bindir = tmp_path / "bin"
     bindir.mkdir()
     gh = bindir / "gh"
-    gh.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_PR_JSON"\n')
+    gh.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = api ] && [ "$2" = repos/test/repo/pulls/12 ] && [ "$3" = --jq ] || exit 99\n'
+        'printf "%s\\n" "$TEST_PR_JSON"\n'
+    )
     gh.chmod(0o755)
     result = tmp_path / "result.json"
     env = os.environ | {

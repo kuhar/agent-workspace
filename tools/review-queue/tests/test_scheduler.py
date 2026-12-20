@@ -152,6 +152,9 @@ class FakeGitHub:
 
 
 class MergedGitHub:
+    async def followups(self, project, numbers):
+        return tuple([await self.view(project, number) for number in sorted(numbers)])
+
     def __init__(self) -> None:
         self.views: list[int] = []
 
@@ -642,7 +645,7 @@ async def test_number_resolving_only_to_inactive_pr_can_enqueue(number_lookup, s
 async def test_manual_include_survives_poll_and_dispatch(config, project, state, draft, use_url):
     included = replace(record(project), state=state, is_draft=draft)
 
-    class LookupGitHub:
+    class LookupGitHub(MergedGitHub):
         async def view(self, _project, _spec):
             return included
 
@@ -1126,3 +1129,40 @@ async def test_launcher_failure_reason_and_terminal_status(config, project, oper
     assert scheduler.snapshot().wrappers[0].state == row["status"]
     assert scheduler.snapshot().wrappers[0].cleanup_error == row["error"]
     assert scheduler._poll_now.is_set()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_completion_refresh_coalesces_without_delaying_manual_refresh(
+    config, monkeypatch, manual
+):
+    scheduler = Scheduler(replace(config, poll_seconds=120))
+    polls = []
+    waits = []
+
+    async def poll():
+        polls.append(len(polls))
+        if len(polls) == 1:
+            scheduler._poll_now.set()
+        else:
+            scheduler._stopping = True
+            scheduler.request_refresh()
+
+    async def wait_for(awaitable, timeout):
+        waits.append(timeout)
+        if len(waits) == 2:
+            scheduler._poll_now.set()
+            scheduler._poll_now.set()
+            if manual:
+                scheduler.request_refresh()
+            else:
+                assert not scheduler._explicit_refresh.is_set()
+                awaitable.close()
+                raise TimeoutError
+        await awaitable
+
+    monkeypatch.setattr(scheduler, "poll_once", poll)
+    monkeypatch.setattr(asyncio, "wait_for", wait_for)
+    await scheduler._poll_loop()
+    assert polls == [0, 1]
+    assert waits[0] == 120
+    assert 29 < waits[1] <= 30

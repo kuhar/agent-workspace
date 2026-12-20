@@ -150,11 +150,42 @@ def _api(endpoint: str, *, method: str = "GET",
     return _run(args)
 
 
+class GraphQLQuotaExceeded(GhError):
+    """The failed response identified an exhausted GraphQL quota and reset time."""
+
+    def __init__(self, error: GhError, body: str, reset_at: int) -> None:
+        super().__init__(error.cmd, error.rc, error.stderr, body)
+        self.reset_at = reset_at
+
+
 def _graphql(query: str, variables: dict) -> dict:
-    out = _run(
-        ["api", "graphql", "-X", "POST", "--input", "-"],
-        input=json.dumps({"query": query, "variables": variables}),
-    )
+    args = ["api", "graphql", "-X", "POST", "--input", "-"]
+    queued = os.environ.get("REVIEW_QUEUE_PROTOCOL") == "1"
+    if queued:
+        args.append("--include")
+    try:
+        out = _run(args, input=json.dumps({"query": query, "variables": variables}))
+    except GhError as error:
+        if not queued:
+            raise
+        headers, sep, body = error.stdout.partition("\n\n")
+        if not headers.startswith("HTTP/"):
+            raise
+        if not sep:
+            raise GhError(error.cmd, error.rc, error.stderr) from None
+        # Use this request's headers. A separate /rate_limit call can report
+        # a different quota window. Never include HTTP headers in diagnostics.
+        fields = {k.lower(): v.strip() for k, _, v in
+                  (line.partition(":") for line in headers.splitlines()[1:])}
+        reset = fields.get("x-ratelimit-reset", "")
+        if (fields.get("x-ratelimit-resource") == "graphql"
+                and fields.get("x-ratelimit-remaining") == "0"
+                and reset.isdecimal() and len(reset) <= 12
+                and "rate limit" in (error.stderr + body).lower()):
+            raise GraphQLQuotaExceeded(error, body, int(reset)) from None
+        raise GhError(error.cmd, error.rc, error.stderr, body) from None
+    if queued and out.startswith("HTTP/"):
+        out = out.partition("\n\n")[2]
     parsed = json.loads(out)
     if isinstance(parsed, dict) and parsed.get("errors"):
         raise GhError([_gh_bin(), "api", "graphql"], 1, "", json.dumps(parsed))
@@ -174,6 +205,16 @@ class PRInfo:
 
 
 def fetch_pr_info(repo: str, number: int) -> PRInfo:
+    if os.environ.get("REVIEW_QUEUE_PROTOCOL") == "1":
+        # Keep queued launches independent of the GraphQL discovery budget.
+        pr = json.loads(_api(f"repos/{repo}/pulls/{number}"))
+        if pr.get("number") != number:
+            raise ValueError("unexpected PR number in GitHub response")
+        return PRInfo(
+            repo=repo, number=number, url=pr["html_url"], title=pr["title"],
+            head_sha=pr["head"]["sha"], base_sha=pr["base"]["sha"],
+            head_ref_name=pr["head"]["ref"], body=pr.get("body") or "",
+        )
     out = _run([
         "pr", "view", str(number),
         "--repo", repo,

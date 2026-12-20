@@ -41,6 +41,7 @@ cmake() {
   return "$code"
 }
 NO_BUILD=0
+CCACHE_STATS_LOG=""
 RUN_PYTEST=1
 CMAKE_BUILD_PRESETS=(broken healthy)
 CMAKE_CONFIGURE_ARGS_ARRAY=()

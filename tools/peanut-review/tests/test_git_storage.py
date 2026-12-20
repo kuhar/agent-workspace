@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from peanut_review import launch
-from peanut_review import session as sess
+from peanut_review import session as sess, store
 from peanut_review.cli import main
 from peanut_review.models import AgentConfig, GitHubPR, Session
 from peanut_review.web import app, diff
@@ -249,8 +249,23 @@ def test_rocjitsu_launcher_uses_half_reviewer_failure_budget(review, tmp_path, f
     gh.write_text(f"#!{sys.executable}\nimport os\nprint(os.environ['TEST_PR_JSON'])\n")
     gh.chmod(0o755)
     cmake = bin_dir / "cmake"
-    cmake.write_text("#!/bin/sh\n" + 'case "$1" in\n  --preset) phase=Configure ;;\n  --build) phase=Compile ;;\nesac\nif [ "$phase" = "$TEST_BUILD_FAILURE" ]; then\n  echo \'source.cpp:12: error: synthetic compiler failure\' >&2\n  exit 7\nfi\n')
+    cmake.write_text('''#!/bin/sh
+case "$1" in
+  --preset) phase=Configure; printf '%s\\n' cache_miss >> "$CCACHE_STATSLOG" ;;
+  --build) phase=Compile; printf '%s\\n' direct_cache_hit preprocessed_cache_hit >> "$CCACHE_STATSLOG" ;;
+esac
+if [ "$phase" = "$TEST_BUILD_FAILURE" ]; then
+  echo 'source.cpp:12: error: synthetic compiler failure' >&2
+  exit 7
+fi
+''')
     cmake.chmod(0o755)
+    ccache = bin_dir / "ccache"
+    ccache.write_text('''#!/bin/sh
+[ "$1" = --print-log-stats ] || exit 1
+awk '{ counters[$1]++ } END { for (key in counters) print key, counters[key] }' "$CCACHE_STATSLOG"
+''')
+    ccache.chmod(0o755)
     client = bin_dir / "review-client"
     client.write_text(f"#!{sys.executable}\n" + '''
 import json, os, sys
@@ -298,9 +313,10 @@ with patch("peanut_review.launch.launch_curator", side_effect=curate):
         "PR_BIN": str(client), "REVIEW_PARENT": str(checkout.parent), "WORKSPACE": str(checkout),
         "ROCJITSU_SOURCE": str(checkout / "emulation/rocjitsu"),
         "REVIEW_BUILD_LOCK_DIR": str(tmp_path / "review-build-lock"),
+        "TMPDIR": str(tmp_path), "CCACHE_STATSLOG": str(tmp_path / "inherited-ccache.log"),
     }
     script = Path(__file__).resolve().parents[3] / "rocjitsu/review-pr.sh"
-    for _ in range(2):  # Both initial launch and reuse/rerun must pass the same policy.
+    for attempt in range(1, 3):  # Both initial launch and reuse/rerun use the same policy.
         result = subprocess.run(
             [script, pr["url"]], env=env,
             text=True, capture_output=True, check=False,
@@ -329,6 +345,17 @@ with patch("peanut_review.launch.launch_curator", side_effect=curate):
         assert result.returncode == (0 if failures == 2 else 1), result.stdout + result.stderr
         assert "allow up to 2 of 4 reviewers" in result.stdout
         assert (sd / "signals/Curator.round-done").exists() == (failures == 2)
+        notes = store.read_all_notes(sd)
+        assert len(notes) == attempt
+        rate = "0.00% hit rate (0/2 cacheable calls)" if build_failure == "Configure" else (
+            "66.67% hit rate (4/6 cacheable calls)"
+        )
+        assert notes[-1].author == "Review build"
+        assert f"Head `{s.current_head}`" in notes[-1].body
+        assert rate in notes[-1].body
+        assert rate in result.stdout
+        assert not (tmp_path / "inherited-ccache.log").exists()
+        assert not list(tmp_path.glob("rocjitsu-review-ccache.*"))
 
 
 @pytest.mark.parametrize("github_backed", [True, False])

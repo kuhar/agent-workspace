@@ -266,6 +266,12 @@ keys independent of the wrapper path even for direct Ninja builds without
 direnv or a build preset. Compiler options and source/header contents still
 participate in cache keys.
 
+Each RocJITsu review build collects its own ccache counters across configure and
+compile. The launcher prints the hit rate in the job log and records it with the
+PR head in a Peanut session note. Use
+`peanut-review --session "$SESSION" notes --agent "Review build"` to see past runs
+after their worktrees have been recycled.
+
 The queue exports these variables for every operation:
 
 - `REVIEW_QUEUE_PROTOCOL=1`

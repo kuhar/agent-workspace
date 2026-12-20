@@ -20,18 +20,20 @@ def test_direct_builds_share_ccache_across_wrappers(tmp_path: Path) -> None:
     config.write_text("")
     env.update(CCACHE_DIR=str(tmp_path / "cache"), CCACHE_CONFIGPATH=str(config))
 
-    def run(*args: str | Path, cwd: Path | None = None) -> str:
+    def run(*args: str | Path, cwd: Path | None = None, stats_log: Path | None = None) -> str:
+        run_env = env if stats_log is None else env | {"CCACHE_STATSLOG": str(stats_log)}
         return subprocess.run(
-            args, cwd=cwd, env=env, check=True, capture_output=True, text=True
+            args, cwd=cwd, env=run_env, check=True, capture_output=True, text=True
         ).stdout
 
-    def stats() -> dict[str, int]:
-        return {
-            key: int(value)
-            for key, value in (line.split() for line in run("ccache", "--print-stats").splitlines())
-        }
+    def stats(log: Path | None = None) -> dict[str, int]:
+        option = "--print-stats" if log is None else "--print-log-stats"
+        output = run("ccache", option, stats_log=log)
+        return {key: int(value) for key, value in (line.split() for line in output.splitlines())}
 
-    for name in ("pr-1", "pr-2"):
+    # A direct Ninja invocation may inherit a different locale from the queue.
+    for name, locale in (("pr-1", "C.UTF-8"), ("pr-2", "C")):
+        env.update(dict.fromkeys(("LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES"), locale))
         source = tmp_path / name / "rocm-systems/emulation/rocjitsu"
         source.mkdir(parents=True)
         shutil.copy2(
@@ -52,15 +54,22 @@ def test_direct_builds_share_ccache_across_wrappers(tmp_path: Path) -> None:
         run("cmake", "--preset", "default", cwd=source)
         # Ignore compiler detection: measure only compilation of our objects.
         before = stats()
-        run("ninja", "-C", tmp_path / name / "build")
+        log = tmp_path / f"{name}.ccache.log"
+        run("ninja", "-C", tmp_path / name / "build", stats_log=log)
+        logged = stats(log)
         after = stats()
         if name == "pr-1":
             assert after["cache_miss"] - before["cache_miss"] == 2
+            assert logged["cache_miss"] == 2
+            assert logged["direct_cache_hit"] == 0
         else:
             assert after["direct_cache_hit"] - before["direct_cache_hit"] == 2
             assert after["cache_miss"] == before["cache_miss"]
+            assert logged["cache_miss"] == 0
+            assert logged["direct_cache_hit"] == 2
 
     # Path normalization must still notice changed headers.
     (source / "value.h").write_text("#define VALUE 43\n")
     run("ninja", "-C", tmp_path / "pr-2/build")
     assert stats()["cache_miss"] - after["cache_miss"] == 2
+    assert stats(log) == logged

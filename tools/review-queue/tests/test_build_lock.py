@@ -64,6 +64,7 @@ cmake() {
 }
 ninja() { compile; }
 NO_BUILD=0
+CCACHE_STATS_LOG=""
 CMAKE_BUILD_PRESETS=(default asan)
 CMAKE_CONFIGURE_ARGS_ARRAY=()
 CMAKE_BUILD_TARGET=all

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Keep compiler cache keys consistent across queue workers and interactive runs.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8 LC_CTYPE=C.UTF-8 LC_MESSAGES=C.UTF-8
+
 usage() {
   cat <<'EOF'
 Usage: review-pr.sh [--no-build] [--pytest] [--no-launch] <pr-number|github-pr-url|owner/repo#number>
@@ -550,9 +553,13 @@ ensure_review_checkout() {
 }
 
 CHECKOUT_READY=0
+CCACHE_STATS_LOG=""
 finish_review_run() {
   local status=$?
   trap - EXIT
+  if [[ -n "$CCACHE_STATS_LOG" ]]; then
+    rm -f -- "$CCACHE_STATS_LOG" || true
+  fi
   if [[ "$CHECKOUT_READY" == 1 ]]; then
     echo
     if [[ "$status" == 0 ]]; then
@@ -621,11 +628,19 @@ echo
 phase_end
 phase_start "Build"
 BUILD_RESULTS=()
+CCACHE_REPORT=""
 if [[ "$NO_BUILD" == 1 ]]; then
   BUILD_RESULTS+=("skipped")
   echo "skipped"
 else
   setup_rocjitsu_env
+  if command -v ccache >/dev/null 2>&1; then
+    if CCACHE_STATS_LOG="$(mktemp -t rocjitsu-review-ccache.XXXXXXXX)"; then
+      if [[ "$CCACHE_STATS_LOG" != /* ]]; then CCACHE_STATS_LOG="$PWD/$CCACHE_STATS_LOG"; fi
+    else
+      echo "warning: could not create review ccache stats log" >&2
+    fi
+  fi
   source "$AGENT_WORKSPACE_DIR/scripts/review-build-lock.sh"
   phase_start "Wait for review build lock"
   acquire_review_build_lock
@@ -638,6 +653,7 @@ else
     echo "configure:   (cd $ROCJITSU_SOURCE && cmake --preset $preset)"
     (
       cd "$ROCJITSU_SOURCE" || exit
+      if [[ -n "$CCACHE_STATS_LOG" ]]; then export CCACHE_STATSLOG="$CCACHE_STATS_LOG"; fi
       run_review_build_command cmake --preset "$preset" "${CMAKE_CONFIGURE_ARGS_ARRAY[@]}"
     ) || {
       code=$?
@@ -654,6 +670,7 @@ else
     code=0
     (
       cd "$ROCJITSU_SOURCE" || exit
+      if [[ -n "$CCACHE_STATS_LOG" ]]; then export CCACHE_STATSLOG="$CCACHE_STATS_LOG"; fi
       run_review_build_command cmake --build --preset "$preset" --target "$CMAKE_BUILD_TARGET"
     ) || code=$?
     if ((code == 125)); then exit "$code"; fi
@@ -667,6 +684,29 @@ else
     phase_end
   done
   release_review_build_lock
+  if [[ -n "$CCACHE_STATS_LOG" ]]; then
+    if CCACHE_REPORT="$(CCACHE_STATSLOG="$CCACHE_STATS_LOG" ccache --print-log-stats | awk '
+      $1 == "direct_cache_hit" { direct = $2 }
+      $1 == "preprocessed_cache_hit" { preprocessed = $2 }
+      $1 == "cache_miss" { misses = $2 }
+      END {
+        hits = direct + preprocessed
+        calls = hits + misses
+        if (calls == 0) {
+          print "No cacheable calls recorded."
+        } else {
+          printf "%.2f%% hit rate (%d/%d cacheable calls). %d direct hits, %d preprocessed hits, %d misses.\n", \
+            100 * hits / calls, hits, calls, direct, preprocessed, misses
+        }
+      }
+    ')"; then
+      printf 'ccache:      %s\n' "$CCACHE_REPORT"
+    else
+      CCACHE_REPORT=""
+      echo "warning: could not read review ccache stats" >&2
+    fi
+    if rm -f -- "$CCACHE_STATS_LOG"; then CCACHE_STATS_LOG=""; fi
+  fi
 fi
 echo
 
@@ -776,6 +816,14 @@ if ! jq -e \
   echo "peanut-review session does not match the pinned PR snapshot" >&2
   "$PR_BIN" --session "$SESSION" status >&2 || true
   exit 1
+fi
+
+if [[ -n "$CCACHE_REPORT" ]]; then
+  if ! "$PR_BIN" --session "$SESSION" note --author "Review build" --message "$(
+    printf '## Review build ccache\n\nHead `%s`\n\n%s\n' "$HEAD_SHA" "$CCACHE_REPORT"
+  )"; then
+    echo "warning: could not save review ccache stats to $SESSION" >&2
+  fi
 fi
 
 LAST_COMMENT_ID="$("$PR_BIN" --session "$SESSION" comments --format json | jq -r '.[-1].id // ""')"

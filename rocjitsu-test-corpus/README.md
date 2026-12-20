@@ -32,6 +32,9 @@ installs the PR's Python requirements and TheRock, runs Python unit checks, and
 collects gfx1250 corpus tests. The repository has several independent build
 projects, so this does not build or execute the complete GPU corpus. Reviewers
 can select relevant compiler, hardware, or simulator checks for the patch.
+Python test and collection failures are recorded in the queue log and a session
+note, and review continues. Checkout, environment, and reviewer failures still
+use the normal failure handling.
 
 It creates/reuses the peanut session in the configured review root, retains
 Git objects, launches the configured reviewers, and waits for curation. Up to

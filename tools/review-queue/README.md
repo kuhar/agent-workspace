@@ -210,7 +210,16 @@ review-pr.sh queue cleanup
 `cleanup`. `prepare` creates or refreshes the checkout and build environment at
 the requested immutable head. `run` performs the project-owned review workflow.
 Both commands run with the managed wrapper as their working directory and must
-propagate termination to their children.
+propagate termination to their children. Launchers configure and build one
+configuration at a time within a job. The queue can run separate jobs concurrently.
+
+The RocJITsu, IREE, and LLVM launchers share a per-user build lock at
+`/tmp/peanut-review-build-$UID`, including when run directly. A review explicitly
+unlocks when the build stage returns, including after failures, so later builds
+can overlap with reviewer sessions. The ten-minute build budget starts after
+lock acquisition and covers configure and compile across all presets. Lock
+acquisition has a separate 30-minute deadline. To use a different lock directory, set
+`REVIEW_BUILD_LOCK_DIR` to the same absolute path for the queue and direct launchers.
 
 Launchers report their current phase using whole-line log markers:
 

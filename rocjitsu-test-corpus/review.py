@@ -312,34 +312,43 @@ def run_review(wrapper: Path, pr, *, no_launch=False) -> None:
         raise ReviewError("reviewAgentTimeoutSeconds must be a positive integer")
     env = review_environment(wrapper)
     python = wrapper / "venv/bin/python"
-    with phase("Python tests"):
-        command(
-            python,
-            "-m",
-            "pytest",
-            "tests",
-            "--ignore=tests/test_corpus.py",
-            "-q",
-            "-o",
-            f"cache_dir={wrapper}/.pytest_cache",
-            cwd=repo,
-            env=env,
-        )
-    with phase("Collect corpus tests"):
-        command(
-            python,
-            "-m",
-            "pytest",
-            "--collect-only",
-            "-q",
-            "tests/test_corpus.py",
-            "--target",
-            "gfx1250",
-            "-o",
-            f"cache_dir={wrapper}/.pytest_cache",
-            cwd=repo,
-            env=env,
-        )
+    validation_results = []
+
+    def validate(title, *args):
+        with phase(title):
+            try:
+                command(*args, cwd=repo, env=env)
+            except subprocess.CalledProcessError as failure:
+                result = f"{title}: failed (exit {failure.returncode}, non-blocking)"
+                print(f"{result}; continuing to review", flush=True)
+            else:
+                result = f"{title}: passed"
+            validation_results.append(result)
+
+    validate(
+        "Python tests",
+        python,
+        "-m",
+        "pytest",
+        "tests",
+        "--ignore=tests/test_corpus.py",
+        "-q",
+        "-o",
+        f"cache_dir={wrapper}/.pytest_cache",
+    )
+    validate(
+        "Collect corpus tests",
+        python,
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-q",
+        "tests/test_corpus.py",
+        "--target",
+        "gfx1250",
+        "-o",
+        f"cache_dir={wrapper}/.pytest_cache",
+    )
     start = [
         PR_BIN,
         "start",
@@ -393,6 +402,18 @@ def run_review(wrapper: Path, pr, *, no_launch=False) -> None:
             raise ReviewError("peanut session differs from requested snapshot")
         atomic_json(wrapper / "review-session.json", {"session": str(session)})
         print(f"Session: {session}", flush=True)
+        command(
+            PR_BIN,
+            "--session",
+            session,
+            "note",
+            "--message",
+            "## Validation before review\n"
+            + f"Checkout: {repo}\nHead: {pr['headRefOid']}\n"
+            + "\n".join(validation_results)
+            + "\nFull command output is in the queue job log.",
+            env=env,
+        )
         if no_launch:
             return
         get_pr(pr["number"], pr["headRefOid"])

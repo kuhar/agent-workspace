@@ -233,8 +233,9 @@ def test_rejects_other_repositories_and_symlink_wrappers(workspace, monkeypatch)
 
 
 @pytest.mark.parametrize("existing,no_launch", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("validation_failure", ["none", "unit", "collection", "both"])
 def test_review_runs_checks_retains_git_and_waits_with_failure_budget(
-    workspace, monkeypatch, existing, no_launch
+    workspace, monkeypatch, capsys, existing, no_launch, validation_failure
 ):
     wrapper, pr = workspace
     monkeypatch.setattr(corpus, "setup_environment", lambda _: None)
@@ -270,6 +271,10 @@ def test_review_runs_checks_retains_git_and_waits_with_failure_budget(
         if args[0] == "git":
             return original(*args, **kwargs)
         calls.append(args)
+        if "pytest" in args:
+            stage = "collection" if "--collect-only" in args else "unit"
+            if validation_failure in (stage, "both"):
+                raise subprocess.CalledProcessError(1, args)
         if "start" in args:
             if "--dry-run" in args:
                 return f"Session: {session}"
@@ -277,9 +282,21 @@ def test_review_runs_checks_retains_git_and_waits_with_failure_budget(
         return ""
 
     monkeypatch.setattr(corpus, "command", command)
-    corpus.run_review(wrapper, pr, no_launch=no_launch)
+    assert corpus.execute("run", "43", no_launch=no_launch) == 0
+    result = json.loads(Path(corpus.os.environ["REVIEW_QUEUE_RESULT"]).read_text())
+    assert result["status"] == "succeeded"
     assert "--ignore=tests/test_corpus.py" in calls[0]
     assert "--collect-only" in calls[1]
+    notes = [call for call in calls if "note" in call]
+    assert len(notes) == 1
+    report = notes[0][notes[0].index("--message") + 1]
+    for stage, title in [("unit", "Python tests"), ("collection", "Collect corpus tests")]:
+        status = (
+            "failed (exit 1, non-blocking)" if validation_failure in (stage, "both") else "passed"
+        )
+        assert f"{title}: {status}" in report
+    output = capsys.readouterr().out
+    assert output.count("::group::") == output.count("::endgroup::")
     assert any("retain-git" in call for call in calls)
     assert json.loads((wrapper / "review-session.json").read_text())["session"] == str(session)
     launch = [call for call in calls if "launch" in call or "rerun" in call]
@@ -291,22 +308,3 @@ def test_review_runs_checks_retains_git_and_waits_with_failure_budget(
             assert "rerun" in launch[0]
             assert "Curator" not in launch[0]
             assert launch[0].count("--agent") == 4
-
-
-def test_test_failure_stops_before_session_or_reviewer_launch(workspace, monkeypatch):
-    wrapper, pr = workspace
-    monkeypatch.setattr(corpus, "setup_environment", lambda _: None)
-    corpus.prepare(wrapper, pr)
-    monkeypatch.setattr(corpus, "review_environment", lambda _: {})
-    monkeypatch.setattr(corpus, "get_pr", lambda *_: pr)
-    original = corpus.command
-
-    def command(*args, **kwargs):
-        if str(args[0]) == "git":
-            return original(*args, **kwargs)
-        assert "pytest" in args
-        raise subprocess.CalledProcessError(1, args)
-
-    monkeypatch.setattr(corpus, "command", command)
-    assert corpus.execute("run", "43") == 1
-    assert not (wrapper / "review-session.json").exists()

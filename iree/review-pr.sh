@@ -10,6 +10,7 @@ is already present, creates/reuses the peanut-review session from the existing
 ~/iree/review/.peanut-review.json, and launches the configured reviewers. The
 script owns the checkout for its full run; concurrent reviews using the same
 worktree wait for that ownership to be released.
+Concurrent reviews share a build lock.
 
 Environment overrides:
   REVIEW_PARENT   default: $HOME/iree/review
@@ -254,8 +255,8 @@ else
     echo "missing build directory: $BUILD_DIR" >&2
     exit 1
   fi
-  echo "running: ninja -C $BUILD_DIR all iree-test-deps"
-  ninja -C "$BUILD_DIR" all iree-test-deps
+  source "$AGENT_WORKSPACE_DIR/scripts/review-build-lock.sh"
+  run_review_build ninja -C "$BUILD_DIR" all iree-test-deps
 fi
 echo
 

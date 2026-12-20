@@ -297,11 +297,12 @@ with patch("peanut_review.launch.launch_curator", side_effect=curate):
         "TEST_BUILD_FAILURE": build_failure or "", "CMAKE_PRESETS": "default clang-23-tsan",
         "PR_BIN": str(client), "REVIEW_PARENT": str(checkout.parent), "WORKSPACE": str(checkout),
         "ROCJITSU_SOURCE": str(checkout / "emulation/rocjitsu"),
+        "REVIEW_BUILD_LOCK_DIR": str(tmp_path / "review-build-lock"),
     }
     script = Path(__file__).resolve().parents[3] / "rocjitsu/review-pr.sh"
     for _ in range(2):  # Both initial launch and reuse/rerun must pass the same policy.
         result = subprocess.run(
-            [script, "--no-pytest", pr["url"]], env=env,
+            [script, pr["url"]], env=env,
             text=True, capture_output=True, check=False,
         )
         scopes = []
@@ -314,10 +315,10 @@ with patch("peanut_review.launch.launch_curator", side_effect=curate):
                 assert scopes, result.stdout
                 scopes.pop()
         if build_failure:
-            assert result.returncode == 7, result.stdout + result.stderr
-            assert scopes == ["Build", "default", build_failure]
-            assert not (sd / "session.json").exists()
-            continue
+            assert ("Build", "default", build_failure) in entered
+            action = "configure" if build_failure == "Configure" else "build"
+            assert f"preset: default ({action} failed, exit 7)" in result.stderr
+            assert (sd / "session.json").exists()
         progress_title = f"{4 - failures}/4 reviewers ({failures} failed)"
         assert ("Review", progress_title) in entered
         if failures == 2:

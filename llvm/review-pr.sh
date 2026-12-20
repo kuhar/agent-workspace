@@ -11,6 +11,7 @@ existing ~/llvm/review/.peanut-review.json, and launches the configured
 reviewers, then waits for every reviewer and the curator to finish. The script
 owns the checkout for its full run; concurrent reviews using the same worktree
 wait for that ownership to be released.
+Concurrent reviews share a build lock.
 
 Environment overrides:
   REVIEW_PARENT   default: $HOME/llvm/review
@@ -270,8 +271,8 @@ else
     exit 1
   fi
   read -r -a BUILD_TARGET_ARRAY <<<"$BUILD_TARGETS"
-  echo "running: ninja -C $BUILD_DIR ${BUILD_TARGET_ARRAY[*]}"
-  ninja -C "$BUILD_DIR" "${BUILD_TARGET_ARRAY[@]}"
+  source "$AGENT_WORKSPACE_DIR/scripts/review-build-lock.sh"
+  run_review_build ninja -C "$BUILD_DIR" "${BUILD_TARGET_ARRAY[@]}"
 fi
 echo
 

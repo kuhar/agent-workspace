@@ -13,6 +13,9 @@ configured reviewers, then waits for every reviewer and the curator to finish.
 The script owns the checkout for its full run; concurrent reviews using the
 same worktree wait for that ownership to be released.
 Pytest is skipped by default; use --pytest to run it.
+Each CMake preset finishes configuring and building before the next starts.
+Concurrent reviews share a build lock.
+Configure, build, and test failures are reported but do not block code review.
 
 Environment overrides:
   REVIEW_PARENT       default: invoking ~/rocjitsu/review* directory, or
@@ -29,7 +32,6 @@ Environment overrides:
   PYTEST_ARGS         default: amdisa/tests/ -x
   PYTEST_PYTHON       default: python
   PYTEST_CMD          optional full command override, run from $PYTEST_WORKDIR
-  PYTEST_REQUIRED=1   make pytest failures block session launch
   DEFAULT_REPO        default: ROCm/rocm-systems
   PR_BIN              default: Peanut beside this launcher; override with PR_BIN
   REVIEW_WAIT_TIMEOUT default: reviewAgentTimeoutSeconds from the config (2700)
@@ -618,10 +620,17 @@ echo
 
 phase_end
 phase_start "Build"
+BUILD_RESULTS=()
 if [[ "$NO_BUILD" == 1 ]]; then
+  BUILD_RESULTS+=("skipped")
   echo "skipped"
 else
   setup_rocjitsu_env
+  source "$AGENT_WORKSPACE_DIR/scripts/review-build-lock.sh"
+  phase_start "Wait for review build lock"
+  acquire_review_build_lock
+  phase_end
+  # Keep configure and compile in the foreground so presets cannot overlap.
   for preset in "${CMAKE_BUILD_PRESETS[@]}"; do
     phase_start "$preset"
     phase_start "Configure"
@@ -629,26 +638,35 @@ else
     echo "configure:   (cd $ROCJITSU_SOURCE && cmake --preset $preset)"
     (
       cd "$ROCJITSU_SOURCE" || exit
-      cmake --preset "$preset" "${CMAKE_CONFIGURE_ARGS_ARRAY[@]}"
+      run_review_build_command cmake --preset "$preset" "${CMAKE_CONFIGURE_ARGS_ARRAY[@]}"
     ) || {
       code=$?
-      echo "preset: $preset (configure failed)" >&2
-      exit "$code"
+      if ((code == 125)); then exit "$code"; fi
+      BUILD_RESULTS+=("$preset: configure failed (exit $code, non-blocking)")
+      echo "preset: $preset (configure failed, exit $code); continuing code review" >&2
+      phase_end
+      phase_end
+      continue
     }
     phase_end
     phase_start "Compile"
     echo "build:       (cd $ROCJITSU_SOURCE && cmake --build --preset $preset --target $CMAKE_BUILD_TARGET)"
+    code=0
     (
       cd "$ROCJITSU_SOURCE" || exit
-      cmake --build --preset "$preset" --target "$CMAKE_BUILD_TARGET"
-    ) || {
-      code=$?
-      echo "preset: $preset (build failed)" >&2
-      exit "$code"
-    }
+      run_review_build_command cmake --build --preset "$preset" --target "$CMAKE_BUILD_TARGET"
+    ) || code=$?
+    if ((code == 125)); then exit "$code"; fi
+    if ((code != 0)); then
+      BUILD_RESULTS+=("$preset: build failed (exit $code, non-blocking)")
+      echo "preset: $preset (build failed, exit $code); continuing code review" >&2
+    else
+      BUILD_RESULTS+=("$preset: passed")
+    fi
     phase_end
     phase_end
   done
+  release_review_build_lock
 fi
 echo
 
@@ -687,10 +705,6 @@ else
   if ((PYTEST_EXIT_CODE != 0)); then
     PYTEST_STATUS="failed (exit $PYTEST_EXIT_CODE, non-blocking)"
     echo "pytest:      failed with exit $PYTEST_EXIT_CODE; continuing to launch review agents"
-    if [[ "${PYTEST_REQUIRED:-0}" == 1 ]]; then
-      echo "PYTEST_REQUIRED=1 is set; stopping before session launch" >&2
-      exit "$PYTEST_EXIT_CODE"
-    fi
   else
     echo "pytest:      passed"
   fi
@@ -824,6 +838,8 @@ Base/head: ${BASE_SHA:0:12}...${HEAD_SHA:0:12}
 Config:    $CONFIG
 Source:    $ROCJITSU_SOURCE
 Build presets: ${CMAKE_BUILD_PRESETS[*]}
+Build results:
+$(printf '  - %s\n' "${BUILD_RESULTS[@]}")
 Pytest:    $PYTEST_STATUS :: $([[ "$RUN_PYTEST" == 0 ]] && echo skipped || echo "$PYTEST_WORKDIR :: ${PYTEST_CMD:-$PYTEST_PYTHON -m pytest $PYTEST_ARGS_SPEC}")
 Session:   $SESSION
 Agents:    $(jq -r '[.agents[].name] | join(", ")' "$SESSION/session.json")
@@ -853,7 +869,7 @@ Notes for the next orchestrator:
   - More than half failing, unfinished reviewers at the wait deadline, or Curator failure/timeout makes the wrapper exit nonzero.
   - RocJITsu builds from $ROCJITSU_SOURCE using the configured CMake preset list.
   - RocJITsu Python tests are skipped by default; use --pytest to run them.
-  - Pytest failures are recorded above but do not block reviewer launch unless PYTEST_REQUIRED=1 is set.
+  - Configure, build, and pytest failures are recorded above but do not block reviewer launch.
   - The default preset is RelWithDebInfo with CMake's default -DNDEBUG, so assertions are disabled there.
   - The local clang-23-asan-ubsan and clang-23-tsan presets are RelWithDebInfo builds that override the per-config flags to omit -DNDEBUG, so assertions stay enabled.
   - Use the "last comment before launch" id above with comments --since to isolate new reviewer feedback.

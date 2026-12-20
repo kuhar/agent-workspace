@@ -113,12 +113,16 @@ def _validate_agent_configs(
             elif runner != "codex":
                 errors.append(f"{label}.reasoningEffort is only supported with runner 'codex'")
 
-        fast_mode = agent.get("fastMode", agent.get("fast_mode"))
-        if fast_mode is not None:
-            if not isinstance(fast_mode, bool):
-                errors.append(f"{label}.fastMode must be a boolean")
+        for key, value in (
+            ("fastMode", agent.get("fastMode", agent.get("fast_mode"))),
+            ("daybreak", agent.get("daybreak")),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, bool):
+                errors.append(f"{label}.{key} must be a boolean")
             elif runner != "codex":
-                errors.append(f"{label}.fastMode is only supported with runner 'codex'")
+                errors.append(f"{label}.{key} is only supported with runner 'codex'")
 
         ssh_target = agent.get("sshTarget", agent.get("ssh_target"))
         if ssh_target is not None:

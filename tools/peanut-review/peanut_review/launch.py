@@ -437,6 +437,17 @@ def _ensure_agents_not_live(session_dir: Path, agents) -> None:
         )
 
 
+def codex_runner_options(
+    reasoning_effort: str, fast_mode: bool | None, daybreak: bool | None,
+) -> list[str]:
+    """Build the per-agent Codex options shared by local and SSH launches."""
+    options = ["--reasoning-effort", reasoning_effort] if reasoning_effort else []
+    options.append("--fast-mode" if fast_mode is True else "--no-fast-mode")
+    if daybreak is not None:
+        options.append("--daybreak" if daybreak is True else "--no-daybreak")
+    return options
+
+
 def _build_agent_cmd(
     agent,
     *,
@@ -467,9 +478,7 @@ def _build_agent_cmd(
             "--add-dir", str(session_dir),
             "--add-dir", "/tmp",
         ]
-        if agent.reasoning_effort:
-            cmd += ["--reasoning-effort", agent.reasoning_effort]
-        cmd.append("--fast-mode" if agent.fast_mode is True else "--no-fast-mode")
+        cmd += codex_runner_options(agent.reasoning_effort, agent.fast_mode, agent.daybreak)
     return cmd
 
 

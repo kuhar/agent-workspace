@@ -43,6 +43,7 @@ def test_validate_project_config_normalizes_paths(tmp_path: Path):
                     "model": "gpt-5.6-sol",
                     "reasoningEffort": "high",
                     "fastMode": False,
+                    "daybreak": True,
                     "persona": "vera.md",
                     "runner": "codex",
                 },
@@ -60,10 +61,13 @@ def test_validate_project_config_normalizes_paths(tmp_path: Path):
     assert cfg["agents"][0]["runner"] == "codex"
     assert cfg["agents"][0]["reasoningEffort"] == "high"
     assert cfg["agents"][0]["fastMode"] is False
+    assert cfg["agents"][0]["daybreak"] is True
     assert cfg["agents"][1]["runner"] == "cursor"
+    assert "daybreak" not in cfg["agents"][1]
 
 
-def test_validate_project_config_rejects_invalid_fast_mode(tmp_path: Path):
+@pytest.mark.parametrize("option", ["fastMode", "daybreak"])
+def test_validate_project_config_rejects_invalid_codex_options(tmp_path: Path, option: str):
     workspace = tmp_path / "repo"
     workspace.mkdir()
     personas = tmp_path / "personas"
@@ -84,14 +88,14 @@ def test_validate_project_config_rejects_invalid_fast_mode(tmp_path: Path):
                         "model": "opus",
                         "persona": "vera.md",
                         "runner": "cursor",
-                        "fastMode": True,
+                        option: True,
                     },
                     {
                         "name": "irene",
                         "model": "gpt",
                         "persona": "vera.md",
                         "runner": "codex",
-                        "fastMode": "off",
+                        option: "off",
                     },
                 ],
             },
@@ -102,8 +106,8 @@ def test_validate_project_config_rejects_invalid_fast_mode(tmp_path: Path):
     else:
         raise AssertionError("expected validation error")
 
-    assert "agents[0].fastMode is only supported with runner 'codex'" in message
-    assert "agents[1].fastMode must be a boolean" in message
+    assert f"agents[0].{option} is only supported with runner 'codex'" in message
+    assert f"agents[1].{option} must be a boolean" in message
 
 
 def test_validate_project_config_reports_actionable_errors(tmp_path: Path):

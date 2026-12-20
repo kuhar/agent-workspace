@@ -243,6 +243,8 @@ class AgentConfig:
     # cursor/opencode/codex choose the model wrapper, ssh_target chooses where
     # that wrapper runs.
     ssh_target: str | None = None
+    # Per-run Daybreak Blue override. None leaves the Codex default unchanged.
+    daybreak: bool | None = None
 
     def to_dict(self) -> dict:
         d = asdict(self)

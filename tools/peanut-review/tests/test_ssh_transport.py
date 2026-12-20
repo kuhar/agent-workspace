@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from peanut_review import gateway, session as sess, ssh_transport, store
-from peanut_review.models import AgentConfig, SshTarget
+from peanut_review.models import AgentConfig, Session, SshTarget
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -224,6 +223,19 @@ def test_remote_probe_rejects_malformed_launch_owner(
 
     assert not result["ok"]
     assert "unverifiable remote launch launch" in "\n".join(result["errors"])
+
+
+def test_ssh_forwards_codex_daybreak(tmp_path: Path):
+    agent = AgentConfig(name="Vera", runner="codex", model="test-model", daybreak=True)
+    sess.save_session(tmp_path, Session(id="test", agents=[agent]))
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("Review the changes")
+    payload = ssh_transport._transport_payload(
+        tmp_path, agent, SshTarget(workspace_root="/work"), "run", "token", prompt,
+    )
+    cmd = ssh_transport._remote_wrapper_command(payload, tmp_path)
+    assert "--daybreak" in cmd
+    assert "--no-fast-mode" in cmd
 
 
 def test_remote_run_uses_same_cli_and_cleans_staged_secrets(tmp_path: Path, monkeypatch):

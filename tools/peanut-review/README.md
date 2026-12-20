@@ -113,6 +113,11 @@ or repo:
 Supported runners: `cursor`, `opencode`, `codex`.
 Codex agents accept an optional per-agent `fastMode` boolean. It defaults to
 `false`; set it to `true` to enable Codex fast mode for a specific agent.
+Set `"daybreak": true` on a Codex reviewer or curator to request Daybreak Blue
+for its runs. Set it to `false` to request standard access, or omit it to keep
+the Codex default. An explicit setting requires a Codex CLI with
+`--cyber-access-program` on the runner host and access to the selected program
+for the model.
 GitHub PR sessions require a configured agent with `"role": "curator"` because
 the curator model is intentionally owned by project config, not by Python
 defaults.

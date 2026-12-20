@@ -471,9 +471,11 @@ def _remote_wrapper_command(payload: dict[str, Any], run_dir: Path) -> list[str]
             "--add-dir", str(run_dir),
             "--add-dir", "/tmp",
         ]
-        if payload.get("reasoning_effort"):
-            command += ["--reasoning-effort", str(payload["reasoning_effort"])]
-        command.append("--fast-mode" if payload.get("fast_mode") is True else "--no-fast-mode")
+        command += launch.codex_runner_options(
+            str(payload.get("reasoning_effort") or ""),
+            payload.get("fast_mode"),
+            payload.get("daybreak"),
+        )
     return command
 
 
@@ -758,6 +760,7 @@ def _transport_payload(
         "model": agent.model,
         "reasoning_effort": agent.reasoning_effort,
         "fast_mode": agent.fast_mode,
+        "daybreak": agent.daybreak,
         "timeout": session.timeout,
         "workspace_root": target.workspace_root,
         "runtime_root": target.runtime_root,

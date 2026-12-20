@@ -17,6 +17,9 @@ Options:
   --fast-mode            Enable Codex fast mode for this run.
   --no-fast-mode         Disable Codex fast mode for this run.
                          Fast mode defaults to disabled.
+  --daybreak             Request Daybreak Blue for this run.
+  --no-daybreak          Request standard access for this run.
+                         Omit both to keep the Codex default.
   --workspace DIR        Workspace directory (required)
   --output-dir DIR       Output directory (default: <workspace>/.codex/tasks)
   --name NAME            Task name for the output subdirectory (default: timestamp)
@@ -39,6 +42,7 @@ EOF
 model=""
 reasoning_effort=""
 fast_mode="false"
+daybreak=""
 workspace=""
 output_dir=""
 task_name=""
@@ -55,6 +59,8 @@ while [[ $# -gt 0 ]]; do
         --reasoning-effort) reasoning_effort="$2"; shift 2 ;;
         --fast-mode)   fast_mode="true"; shift ;;
         --no-fast-mode) fast_mode="false"; shift ;;
+        --daybreak)    daybreak="true"; shift ;;
+        --no-daybreak) daybreak="false"; shift ;;
         --workspace)   workspace="$2"; shift 2 ;;
         --output-dir)  output_dir="$2"; shift 2 ;;
         --name)        task_name="$2"; shift 2 ;;
@@ -127,6 +133,7 @@ if command -v jq >/dev/null; then
         --arg model "$model" \
         --arg reasoning_effort "$reasoning_effort" \
         --arg fast_mode "$fast_mode" \
+        --argjson daybreak "${daybreak:-null}" \
         --arg workspace "$workspace" \
         --arg prompt "$prompt" \
         --arg start "$start_time" \
@@ -137,6 +144,7 @@ if command -v jq >/dev/null; then
         --arg supervisor_pid "${PEANUT_SUPERVISOR_PID:-}" \
         '{runner: "codex", model: $model, reasoning_effort: $reasoning_effort,
           fast_mode: ($fast_mode == "true"),
+          daybreak: $daybreak,
           workspace: $workspace, prompt: $prompt,
           start: $start, timeout: ($timeout | tonumber), sandbox: $sandbox,
           pid: ($pid | tonumber),
@@ -150,6 +158,7 @@ echo "  Runner:    codex (codex exec)" >&2
 echo "  Model:     ${model:-<codex default>}" >&2
 echo "  Reasoning: ${reasoning_effort:-<codex default>}" >&2
 echo "  Fast mode: $fast_mode" >&2
+echo "  Daybreak:  ${daybreak:-<codex default>}" >&2
 echo "  Workspace: $workspace" >&2
 echo "  Sandbox:   $sandbox_mode" >&2
 echo "  Output:    $output_file" >&2
@@ -176,6 +185,11 @@ if [[ "$fast_mode" == "true" ]]; then
     cmd+=(--enable fast_mode)
 elif [[ "$fast_mode" == "false" ]]; then
     cmd+=(--disable fast_mode)
+fi
+if [[ "$daybreak" == "true" ]]; then
+    cmd+=(--cyber-access-program daybreak_blue)
+elif [[ "$daybreak" == "false" ]]; then
+    cmd+=(--cyber-access-program standard)
 fi
 
 for d in "${add_dirs[@]}"; do

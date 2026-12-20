@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -506,6 +507,30 @@ def test_launch_dry_run_can_enable_codex_fast_mode():
 
     assert "--fast-mode" in result["cmd"]
     assert "--no-fast-mode" not in result["cmd"]
+
+
+@pytest.mark.parametrize(
+    ("daybreak", "program"),
+    [(True, "daybreak_blue"), (False, "standard"), (None, None)],
+)
+def test_curator_daybreak_reaches_codex_exec(tmp_path, daybreak, program):
+    sd = _make_session_dir([
+        AgentConfig(
+            name="Curator", role="curator", runner="codex", model="test-model",
+            reasoning_effort="high", daybreak=daybreak,
+        ),
+    ], workspace=str(tmp_path))
+    [result] = launch.launch_curator(sd, dry_run=True)
+    proc = subprocess.run(
+        [*result["cmd"], "--dry-run"], check=True, capture_output=True, text=True,
+    )
+    if program is None:
+        assert "--cyber-access-program" not in proc.stderr
+    else:
+        assert f"--cyber-access-program {program}" in proc.stderr
+    if shutil.which("jq"):
+        meta = json.loads((Path(sd) / "log" / "Curator" / "meta.json").read_text())
+        assert meta["daybreak"] is daybreak
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,6 +51,27 @@ def process_has_token(pid: int, token: str) -> bool:
         return False
     expected = f"REVIEW_QUEUE_OWNER_TOKEN={token}".encode()
     return expected in entries
+
+
+def owned_processes(token: str, *, stop: bool = False) -> tuple[int, ...]:
+    """Find queue-owned survivors and optionally stop them without racing PID reuse."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        pid = int(entry.name)
+        if not process_has_token(pid, token):
+            continue
+        found.append(pid)
+        if stop:
+            with suppress(ProcessLookupError):
+                fd = os.pidfd_open(pid)
+                try:
+                    if process_has_token(pid, token):
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                finally:
+                    os.close(fd)
+    return tuple(found)
 
 
 def free_bytes(path: Path) -> int:

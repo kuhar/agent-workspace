@@ -19,6 +19,8 @@ push_quiet_seconds = 0
 bootstrap_hours = 12
 max_running = 2
 max_wrappers = 3
+prepare_timeout_seconds = 25
+run_timeout_seconds = 120
 min_free_gib = 4
 start_paused = true
 start_mode = "manual"
@@ -41,6 +43,8 @@ include_paths = ["emulation"]
     assert loaded.start_paused
     assert loaded.start_mode == "manual"
     assert loaded.push_quiet_seconds == 0
+    assert loaded.prepare_timeout_seconds == 25
+    assert loaded.run_timeout_seconds == 120
     assert loaded.projects[0].priority == 7
     assert loaded.projects[0].launcher == launcher
     assert loaded.theme == "monokai"

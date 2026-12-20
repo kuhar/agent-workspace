@@ -14,12 +14,20 @@ from pathlib import Path
 
 from .database import Database, PollOutcome
 from .github import GitHubClient, GitHubError, PullRequestNotFound
-from .launcher import LauncherClient, LauncherError, failure_details, launcher_environment
+from .job_supervisor import UNCLEAN_EXIT
+from .launcher import (
+    LauncherClient,
+    LauncherError,
+    capture_command,
+    failure_details,
+    launcher_environment,
+)
 from .models import ProjectConfig, PullRequest, QueueConfig, QueueItem, QueueSnapshot
 from .util import (
     atomic_json,
     free_bytes,
     isoformat,
+    owned_processes,
     process_has_token,
     process_start_ticks,
     slugify,
@@ -72,7 +80,9 @@ class Scheduler:
             config.projects, start_paused=config.start_paused, start_mode=config.start_mode
         )
         self.github = github or GitHubClient()
-        self.launcher = launcher or LauncherClient()
+        self.launcher = launcher or LauncherClient(
+            prepare_timeout=config.prepare_timeout_seconds, run_timeout=config.run_timeout_seconds
+        )
         self.projects = {project.name: project for project in config.projects}
         self._background: list[asyncio.Task[object]] = []
         self._job_tasks: dict[int, asyncio.Task[None]] = {}
@@ -81,12 +91,13 @@ class Scheduler:
         self._stopping = False
         self._blocked_reason: str | None = None
         self._cleanup_retry_at: dict[int, float] = {}
+        self._next_recovery = 0.0
 
     async def start(self) -> None:
+        await self.reconcile_orphans()
         for project in self.config.projects:
             await self.launcher.protocol(project)
             project.wrapper_root.mkdir(parents=True, exist_ok=True)
-        await self.reconcile_orphans()
         self._background = [
             asyncio.create_task(self._poll_loop(), name="review-queue-poll"),
             asyncio.create_task(self._dispatch_loop(), name="review-queue-dispatch"),
@@ -119,8 +130,8 @@ class Scheduler:
                 self.db.update_job(int(row["id"]), status="cancelled", error="cancelled by user")
         self.db.close()
 
-    async def reconcile_orphans(self) -> None:
-        orphans = self.db.orphaned_jobs()
+    async def reconcile_orphans(self, *, startup: bool = True) -> None:
+        orphans = tuple(row for row in self.db.orphaned_jobs() if row["id"] not in self._job_tasks)
         unidentified = tuple(
             row
             for row in orphans
@@ -153,47 +164,61 @@ class Scheduler:
                 and process_has_token(int(pid), str(token))
             )
             if owned:
-                stopped = await self._stop_owned_supervisor(
-                    int(pid), int(expected_ticks), str(token)
-                )
-                if not stopped:
-                    self.db.update_job(
-                        int(row["id"]),
-                        status="cancelling",
-                        error="queue restart could not stop the prior launcher",
-                    )
-                    if row["wrapper_id"]:
-                        self.db.update_wrapper(
-                            int(row["wrapper_id"]),
-                            state="cleanup_failed",
-                            cleanup_error="prior launcher is still alive",
-                            touch=True,
-                        )
-                    continue
+                await self._stop_owned_supervisor(int(pid), int(expected_ticks), str(token))
+            survivors = owned_processes(token, stop=True) if token else ()
             self.db.update_job(int(row["id"]), status="cancelled", error="cancelled by user")
             if row["wrapper_id"]:
-                self.db.update_wrapper(int(row["wrapper_id"]), state="idle", touch=True)
-        self._reconcile_wrapper_records()
+                self._set_wrapper_process_state(int(row["wrapper_id"]), survivors)
+        if startup:
+            self._reconcile_wrapper_records()
+        if orphans:
+            self._poll_now.set()
+
+    def _set_wrapper_process_state(self, wrapper_id: int, survivors: tuple[int, ...]) -> None:
+        self.db.update_wrapper(
+            wrapper_id,
+            state="stopping" if survivors else "idle",
+            cleanup_error=(
+                f"waiting for prior launcher processes {survivors}" if survivors else None
+            ),
+            touch=True,
+        )
+
+    def _recover_stopping_wrappers(self) -> None:
+        if time.monotonic() < self._next_recovery:
+            return
+        self._next_recovery = time.monotonic() + 2
+        for view in self.db.wrappers():
+            if view.state == "stopping":
+                row = self.db.wrapper_by_id(view.wrapper_id)
+                if row is not None:
+                    self._set_wrapper_process_state(
+                        view.wrapper_id, owned_processes(row["owner_token"], stop=True)
+                    )
 
     async def _stop_owned_supervisor(self, pid: int, ticks: int, token: str) -> bool:
         def still_owned() -> bool:
             return process_start_ticks(pid) == ticks and process_has_token(pid, token)
 
-        if not still_owned():
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
             return True
-        with suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGTERM)
-        deadline = asyncio.get_running_loop().time() + self.launcher.grace_seconds + 5
-        while still_owned() and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.1)
-        if not still_owned():
-            return True
-        with suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
-        deadline = asyncio.get_running_loop().time() + 5
-        while still_owned() and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.1)
-        return not still_owned()
+        try:
+            for sig, grace in (
+                (signal.SIGTERM, self.launcher.grace_seconds + 6),
+                (signal.SIGKILL, 5),
+            ):
+                if not still_owned():
+                    return True
+                with suppress(ProcessLookupError):
+                    signal.pidfd_send_signal(fd, sig)
+                deadline = time.monotonic() + grace
+                while still_owned() and time.monotonic() < deadline:
+                    await asyncio.sleep(0.1)
+            return not still_owned()
+        finally:
+            os.close(fd)
 
     def _reconcile_wrapper_records(self) -> None:
         active_ids = {
@@ -220,7 +245,8 @@ class Scheduler:
                     reason = "managed wrapper ownership marker is unreadable"
                 else:
                     if (
-                        payload.get("protocol") != 1
+                        not isinstance(payload, dict)
+                        or payload.get("protocol") != 1
                         or payload.get("owner_token") != row["owner_token"]
                     ):
                         reason = "managed wrapper ownership marker does not match"
@@ -228,13 +254,14 @@ class Scheduler:
                 self.db.update_wrapper(
                     view.wrapper_id, state="cleanup_failed", cleanup_error=reason, touch=True
                 )
-            elif view.wrapper_id not in active_ids and view.state in {
+            elif view.wrapper_id not in active_ids and row["state"] in {
                 "allocating",
                 "preparing",
                 "running",
                 "cleaning",
             }:
-                self.db.update_wrapper(view.wrapper_id, state="idle", touch=True)
+                survivors = owned_processes(row["owner_token"], stop=True)
+                self._set_wrapper_process_state(view.wrapper_id, survivors)
 
     async def _poll_loop(self) -> None:
         while not self._stopping:
@@ -283,6 +310,7 @@ class Scheduler:
     async def _dispatch_loop(self) -> None:
         while not self._stopping:
             try:
+                await self.reconcile_orphans(startup=False)
                 self.db.promote_debounced()
                 await self._dispatch_available()
             except Exception as error:
@@ -290,16 +318,17 @@ class Scheduler:
             await asyncio.sleep(0.5)
 
     async def _dispatch_available(self) -> None:
+        self._recover_stopping_wrappers()
         if self.db.paused():
             self._blocked_reason = "dispatch paused"
             return
-        await self._recycle_failed_wrappers()
         if self.db.running_count() >= self.config.max_running:
             self._blocked_reason = "all review slots are occupied"
             return
         stale_projects = self.db.stale_projects()
         item = self.db.next_ready(excluded_projects=stale_projects)
         if item is None:
+            await self._recycle_failed_wrappers()
             self._blocked_reason = (
                 "waiting projects have stale GitHub state"
                 if stale_projects and self.db.next_ready() is not None
@@ -314,6 +343,8 @@ class Scheduler:
         job_id = item.job_id
         # Wrapper cleanup can await I/O while the user changes the dispatch mode.
         current = self.db.job_row(job_id)
+        if current is None or current["status"] != "queued":
+            return
         if self.db.paused() or (
             self.db.manual_only() and current["source"] not in {"manual", "manual-watch"}
         ):
@@ -410,6 +441,19 @@ class Scheduler:
         return self.db.wrapper_by_id(wrapper_id)
 
     async def _run_job(self, job_id: int) -> None:
+        try:
+            await self._run_job_attempt(job_id)
+        except Exception as error:
+            row = self.db.job_row(job_id)
+            if row is not None and row["status"] in {"preparing", "running", "cancelling"}:
+                status = "cancelled" if row["status"] == "cancelling" else "failed"
+                self.db.update_job(job_id, status=status, error=f"review job: {error}")
+                if row["wrapper_id"]:
+                    survivors = owned_processes(row["owner_token"], stop=True)
+                    self._set_wrapper_process_state(int(row["wrapper_id"]), survivors)
+            self._poll_now.set()
+
+    async def _run_job_attempt(self, job_id: int) -> None:
         row = self.db.job_row(job_id)
         if row is not None and not row["wrapper_id"]:
             wrapper_row = self.db.wrapper_for_pr(row["repo"], int(row["pr_number"]))
@@ -473,6 +517,7 @@ class Scheduler:
             if latest["status"] == "cancelling":
                 self.launcher.cancel(job_id)
 
+        unclean = True
         try:
             prepare_offset = log_path.stat().st_size if log_path.exists() else 0
             prepare_code = await self.launcher.run_logged(
@@ -486,6 +531,7 @@ class Scheduler:
                 on_started=started,
                 on_phase=lambda change: self.db.update_phase(job_id, change),
             )
+            unclean = prepare_code == UNCLEAN_EXIT
             if prepare_code:
                 latest = self.db.job_row(job_id)
                 cancelled = latest is not None and latest["status"] == "cancelling"
@@ -515,6 +561,7 @@ class Scheduler:
             self.db.update_job(job_id, status="running")
             self.db.update_wrapper(int(row["wrapper_id"]), state="running", touch=True)
             run_offset = log_path.stat().st_size if log_path.exists() else 0
+            unclean = True
             run_code = await self.launcher.run_logged(
                 job_id=job_id,
                 project=project,
@@ -526,6 +573,7 @@ class Scheduler:
                 on_started=started,
                 on_phase=lambda change: self.db.update_phase(job_id, change),
             )
+            unclean = run_code == UNCLEAN_EXIT
             latest = self.db.job_row(job_id)
             if latest is not None and latest["status"] == "cancelling":
                 self.db.update_job(
@@ -559,11 +607,13 @@ class Scheduler:
         finally:
             fcntl.flock(lock_stream, fcntl.LOCK_UN)
             lock_stream.close()
-            size = await self._measure(wrapper)
-            self.db.update_wrapper(
-                int(row["wrapper_id"]), state="idle", size_bytes=size, touch=True
-            )
-            self.request_refresh()
+            wrapper_id = int(row["wrapper_id"])
+            survivors = owned_processes(row["owner_token"], stop=True) if unclean else ()
+            if not survivors:
+                size = await self._measure(wrapper)
+                self.db.update_wrapper(wrapper_id, size_bytes=size)
+            self._set_wrapper_process_state(wrapper_id, survivors)
+            self._poll_now.set()
 
     @staticmethod
     def _validate_result(path: Path, row: object) -> None:
@@ -588,15 +638,12 @@ class Scheduler:
     async def _measure(self, path: Path) -> int:
         if not path.exists():
             return 0
-        process = await asyncio.create_subprocess_exec(
-            "du", "-sb", "--", str(path), stdout=asyncio.subprocess.PIPE
-        )
-        stdout, _ = await process.communicate()
-        if process.returncode:
-            return 0
         try:
+            code, stdout, _ = await capture_command("du", "-sb", "--", str(path), timeout=30)
+            if code:
+                return 0
             return int(stdout.split(maxsplit=1)[0])
-        except (ValueError, IndexError):
+        except (LauncherError, OSError, ValueError, IndexError):
             return 0
 
     async def _cleanup_wrapper_row(self, row: object) -> bool:
@@ -623,6 +670,10 @@ class Scheduler:
             self._cleanup_retry_at.pop(int(row["id"]), None)
             return True
         except (LauncherError, OSError) as error:
+            survivors = owned_processes(row["owner_token"], stop=True)
+            if survivors:
+                self._set_wrapper_process_state(int(row["id"]), survivors)
+                return False
             self.db.update_wrapper(int(row["id"]), state="cleanup_failed", cleanup_error=str(error))
             self._cleanup_retry_at[int(row["id"])] = time.monotonic() + 60
             return False
@@ -633,6 +684,8 @@ class Scheduler:
             raise KeyError(f"unknown wrapper: {wrapper_id}")
         if row["pinned"]:
             raise QueueError("wrapper is pinned")
+        if row["state"] in {"preparing", "running", "cleaning", "stopping"}:
+            raise QueueError(f"wrapper is {row['state']}")
         return await self._cleanup_wrapper_row(row)
 
     def toggle_pause(self) -> bool:

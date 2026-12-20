@@ -4,11 +4,12 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
 from review_queue.github import GitHubClient, GitHubError, PullRequestNotFound
+from review_queue.launcher import LauncherTimeout
 from review_queue.models import ProjectConfig
 
 
@@ -30,19 +31,16 @@ async def test_malformed_json_retries_identical_read_with_private_cache(
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     monkeypatch.setenv("GH_TOKEN", "test-credential")
     calls = []
-    processes = [
-        Mock(returncode=returncode, communicate=AsyncMock(return_value=(stdout, stderr))),
-        Mock(returncode=0, communicate=AsyncMock(return_value=(b"[]", b""))),
-    ]
+    responses = [(returncode, stdout, stderr), (0, b"[]", b"")]
 
     async def spawn(*command, **kwargs):
         calls.append((command, kwargs["env"]))
         if len(calls) == 2:
             fresh = Path(kwargs["env"]["XDG_CACHE_HOME"])
             assert fresh.is_dir() and not list(fresh.iterdir())
-        return processes[len(calls) - 1]
+        return responses[len(calls) - 1]
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr("review_queue.github.capture_command", spawn)
     command = ("gh", "pr", "list", "--search", "draft:false -author:@me", "--json", "number")
     assert await GitHubClient()._run(*command) == "[]"
     assert len(calls) == 2
@@ -67,9 +65,8 @@ async def test_malformed_json_retries_identical_read_with_private_cache(
 async def test_cache_retry_is_bounded_and_does_not_retry_auth_or_rate_errors(
     monkeypatch, stderr, attempts, message
 ):
-    process = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", stderr)))
-    spawn = AsyncMock(return_value=process)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    spawn = AsyncMock(return_value=(1, b"", stderr))
+    monkeypatch.setattr("review_queue.github.capture_command", spawn)
     with pytest.raises(GitHubError, match=message):
         await GitHubClient()._run("gh", "pr", "list")
     assert spawn.await_count == attempts
@@ -96,8 +93,8 @@ async def test_cache_retry_is_bounded_and_does_not_retry_auth_or_rate_errors(
 async def test_only_confirmed_missing_pr_is_classified_as_not_found(
     monkeypatch, project, detail, error_type
 ):
-    process = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", detail.encode())))
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    capture = AsyncMock(return_value=(1, b"", detail.encode()))
+    monkeypatch.setattr("review_queue.github.capture_command", capture)
     with pytest.raises(error_type) as raised:
         await GitHubClient().view(project, "12245")
     assert type(raised.value) is error_type
@@ -108,31 +105,20 @@ async def test_missing_pr_after_fresh_cache_retry_preserves_error_type(monkeypat
         b"GraphQL: Could not resolve to a PullRequest with the number of 12245. "
         b"(repository.pullRequest)"
     )
-    processes = [
-        Mock(returncode=1, communicate=AsyncMock(return_value=(b"", b"invalid character 'x'"))),
-        Mock(returncode=1, communicate=AsyncMock(return_value=(b"", detail))),
-    ]
-    spawn = AsyncMock(side_effect=processes)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    capture = AsyncMock(side_effect=[(1, b"", b"invalid character 'x'"), (1, b"", detail)])
+    monkeypatch.setattr("review_queue.github.capture_command", capture)
     with pytest.raises(PullRequestNotFound):
         await GitHubClient().view(project, "12245")
-    assert spawn.await_count == 2
+    assert capture.await_count == 2
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_timeout_or_cancellation_reaps_command_without_retry(monkeypatch, cancelled):
-    process = Mock(
-        returncode=None,
-        communicate=AsyncMock(side_effect=asyncio.CancelledError if cancelled else TimeoutError),
-        wait=AsyncMock(),
-    )
-    spawn = AsyncMock(return_value=process)
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+async def test_timeout_or_cancellation_does_not_retry(monkeypatch, cancelled):
+    capture = AsyncMock(side_effect=asyncio.CancelledError if cancelled else LauncherTimeout)
+    monkeypatch.setattr("review_queue.github.capture_command", capture)
     with pytest.raises(asyncio.CancelledError if cancelled else GitHubError):
         await GitHubClient()._run("gh", "pr", "list")
-    process.kill.assert_called_once()
-    process.wait.assert_awaited_once()
-    spawn.assert_awaited_once()
+    capture.assert_awaited_once()
 
 
 def approval_payload(head="a" * 40, nodes=()):

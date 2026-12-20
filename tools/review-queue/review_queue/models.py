@@ -35,6 +35,8 @@ class QueueConfig:
     state_dir: Path
     theme: str = "catppuccin-mocha"
     start_mode: str | None = None
+    prepare_timeout_seconds: int = 1800
+    run_timeout_seconds: int = 21600
 
 
 @dataclass(frozen=True, slots=True)

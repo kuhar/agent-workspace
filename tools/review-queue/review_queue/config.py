@@ -138,6 +138,12 @@ def load_config(path: Path | None = None, *, state_dir: Path | None = None) -> Q
         min_free_gib=_positive("queue.min_free_gib", queue.get("min_free_gib", 50)),
         start_paused=bool(queue.get("start_paused", False)),
         start_mode=start_mode,
+        prepare_timeout_seconds=_positive(
+            "queue.prepare_timeout_seconds", queue.get("prepare_timeout_seconds", 1800)
+        ),
+        run_timeout_seconds=_positive(
+            "queue.run_timeout_seconds", queue.get("run_timeout_seconds", 21600)
+        ),
         projects=tuple(projects),
         config_path=config_path,
         state_dir=resolved_state,

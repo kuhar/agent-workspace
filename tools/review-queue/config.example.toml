@@ -4,6 +4,8 @@ push_quiet_seconds = 120
 bootstrap_hours = 24
 max_running = 2
 max_wrappers = 3
+prepare_timeout_seconds = 1800
+run_timeout_seconds = 21600
 min_free_gib = 50
 start_mode = "active"
 

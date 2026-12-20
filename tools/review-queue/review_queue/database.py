@@ -789,6 +789,7 @@ class Database:
         if only_ready:
             where = """
                 j.status = 'queued'
+                AND COALESCE(w.state, '') NOT IN ('preparing', 'running', 'cleaning', 'stopping')
                 AND NOT EXISTS (
                     SELECT 1 FROM jobs active
                     WHERE active.repo = j.repo
@@ -909,11 +910,12 @@ class Database:
         rows = self.connection.execute(
             """
             SELECT w.id, w.project, w.repo, w.pr_number, w.path,
-                   CASE latest.status
-                       WHEN 'succeeded' THEN 'complete'
-                       WHEN 'failed' THEN 'failed'
-                       WHEN 'ineligible' THEN 'ineligible'
-                       WHEN 'interrupted' THEN 'interrupted'
+                   CASE
+                       WHEN w.state = 'stopping' THEN 'stopping'
+                       WHEN latest.status = 'succeeded' THEN 'complete'
+                       WHEN latest.status = 'failed' THEN 'failed'
+                       WHEN latest.status = 'ineligible' THEN 'ineligible'
+                       WHEN latest.status = 'interrupted' THEN 'interrupted'
                        ELSE w.state
                    END AS display_state,
                    w.pinned, w.last_used_at, w.size_bytes,
@@ -993,7 +995,7 @@ class Database:
             FROM wrappers w
             JOIN pull_requests pr ON pr.repo = w.repo AND pr.number = w.pr_number
             WHERE w.pinned = 0
-              AND w.state NOT IN ('preparing', 'running', 'cleaning')
+              AND w.state NOT IN ('preparing', 'running', 'cleaning', 'stopping')
               AND NOT EXISTS (
                   SELECT 1 FROM jobs j WHERE j.wrapper_id = w.id
                     AND j.status IN ('debouncing', 'queued', 'preparing', 'running', 'cancelling')

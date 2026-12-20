@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, replace
 from tempfile import TemporaryDirectory
 
+from .launcher import LauncherError, LauncherTimeout, capture_command
 from .models import ProjectConfig, PullRequest
 
 
@@ -215,26 +216,14 @@ class GitHubClient:
     ) -> str:
         label = " ".join(command[:3])
         try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
+            code, stdout, stderr = await capture_command(
+                *command, env=env, timeout=self.timeout_seconds
             )
-        except FileNotFoundError as error:
-            raise GitHubError(f"missing command: {command[0]}") from error
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=self.timeout_seconds
-            )
-        except (TimeoutError, asyncio.CancelledError) as error:
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
-            if isinstance(error, asyncio.CancelledError):
-                raise
+        except LauncherTimeout as error:
             raise GitHubError(f"{label}: timed out after {self.timeout_seconds}s") from error
-        if process.returncode:
+        except (LauncherError, OSError) as error:
+            raise GitHubError(f"{label}: {error}") from error
+        if code:
             detail = stderr.decode(errors="replace").strip()
             # Only this specific lookup failure proves the PR is absent. Repository,
             # authentication and transport failures must not hide an ambiguous number.
@@ -252,7 +241,7 @@ class GitHubClient:
                 )
                 else GitHubError
             )
-            raise error_type(f"{label}: {detail or f'exited {process.returncode}'}")
+            raise error_type(f"{label}: {detail or f'exited {code}'}")
         try:
             output = stdout.decode()
             json.loads(output)

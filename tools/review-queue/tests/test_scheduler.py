@@ -839,6 +839,48 @@ async def test_exit_then_restart_recovers_active_review_once(
         restarted.db.close()
 
 
+@pytest.mark.parametrize("operation", ["prepare", "run"])
+async def test_stalled_operation_releases_slot_and_retry_can_succeed(
+    config, project, operation, monkeypatch
+):
+    project.launcher.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        "operation = sys.argv[2]\n"
+        "if operation == os.getenv('TEST_BLOCK_OPERATION'):\n"
+        "    print('::group::Blocked operation', flush=True)\n"
+        "    time.sleep(60)\n"
+        "if operation == 'run':\n"
+        "    head = os.environ['REVIEW_QUEUE_TARGET_HEAD']\n"
+        "    Path(os.environ['REVIEW_QUEUE_RESULT']).write_text(json.dumps(dict(\n"
+        f"        protocol=1, repository={project.repo!r}, pr=12, requested_head=head,\n"
+        "        reviewed_head=head, status='succeeded')))\n"
+    )
+    monkeypatch.setenv("TEST_BLOCK_OPERATION", operation)
+    launcher = LauncherClient(grace_seconds=0.1, prepare_timeout=0.5, run_timeout=0.5)
+    scheduler = Scheduler(config, launcher=launcher)
+    scheduler.db.apply_poll(
+        project, (record(project),), query_numbers={12}, bootstrap_hours=24, push_quiet_seconds=0
+    )
+    try:
+        await scheduler._dispatch_available()
+        await asyncio.wait_for(scheduler._job_tasks[1], timeout=8)
+        failed = scheduler.db.job_row(1)
+        assert failed["status"] == "failed"
+        assert failed["exit_code"] == 124
+        assert failed["error"] == "Blocked operation: launcher timed out; see job log"
+        assert scheduler.db.running_count() == 0
+        assert scheduler.db.wrapper_by_id(failed["wrapper_id"])["state"] == "idle"
+        monkeypatch.delenv("TEST_BLOCK_OPERATION")
+        assert scheduler.db.enqueue_current(project.repo, 12)
+        await scheduler._dispatch_available()
+        await asyncio.wait_for(scheduler._job_tasks[2], timeout=8)
+        assert scheduler.db.job_row(2)["status"] == "succeeded"
+    finally:
+        await scheduler.stop()
+
+
 async def test_owned_orphan_is_stopped_before_reconciliation(config: QueueConfig) -> None:
     launcher = FakeLauncher()
     launcher.grace_seconds = 0.1
@@ -977,6 +1019,41 @@ async def test_reconcile_waits_for_unidentified_supervisor_shutdown(
     assert scheduler.db.wrapper_by_id(wrapper_id)["state"] == "idle"
     with pytest.raises(ProcessLookupError):
         os.kill(child_pid, 0)
+
+
+@pytest.mark.parametrize("startup", [False, True])
+async def test_queue_recovers_descendant_without_live_supervisor(config, project, startup):
+    scheduler = Scheduler(config, launcher=FakeLauncher())
+    scheduler.db.apply_poll(
+        project, (record(project),), query_numbers={12}, bootstrap_hours=24, push_quiet_seconds=0
+    )
+    item = scheduler.db.queue_items()[0]
+    wrapper = await scheduler._ensure_wrapper(item)
+    wrapper_id = int(wrapper["id"])
+    scheduler.db.attach_job(
+        item.job_id,
+        wrapper_id,
+        log_path=config.state_dir / "logs/orphan.log",
+        result_path=config.state_dir / "results/orphan.json",
+    )
+    scheduler.db.update_job(
+        item.job_id, status="running", supervisor_pid=os.getpid(), supervisor_start_ticks=-1
+    )
+    survivor = await asyncio.create_subprocess_exec(
+        "sleep", "60", env=os.environ | {"REVIEW_QUEUE_OWNER_TOKEN": wrapper["owner_token"]}
+    )
+    try:
+        await scheduler.reconcile_orphans(startup=startup)
+        assert scheduler.db.running_count() == 0
+        assert scheduler.db.job_row(item.job_id)["status"] == "interrupted"
+        assert await asyncio.wait_for(survivor.wait(), timeout=5) == -signal.SIGKILL
+        scheduler._recover_stopping_wrappers()
+        assert scheduler.db.wrapper_by_id(wrapper_id)["state"] == "idle"
+    finally:
+        if survivor.returncode is None:
+            survivor.kill()
+            await survivor.wait()
+        scheduler.db.close()
 
 
 async def test_path_check_failure_holds_dispatch_but_allows_explicit_inclusion(config, project):

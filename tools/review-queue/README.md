@@ -37,6 +37,16 @@ mode, if the PR is still eligible and its revision is unchanged. The retry reuse
 the workspace and incremental build output; it starts a new launcher attempt.
 Explicitly cancelled reviews stay cancelled. A newer revision requires its own
 manual enqueue. Interrupted attempts and their logs remain in the state database.
+The dispatcher also reconciles active records whose launcher task has disappeared
+while the queue is running.
+
+The queue gives preparation 30 minutes and the run operation six hours by
+default. Set `prepare_timeout_seconds` and `run_timeout_seconds` under `[queue]`
+to adjust those limits. A timed-out attempt is recorded as failed with its last
+phase and log. The queue stops the launcher and local descendants, including
+reviewers in separate process groups, and frees the review slot. Enqueue the PR
+again to retry. A wrapper with surviving owned processes stays unavailable for
+reuse or recycling until the queue confirms those processes have exited.
 
 Use `review-queue watch 12245` or enter a number in the TUI's Include (`n`) dialog
 to enqueue a PR by number. With multiple projects configured, the queue checks

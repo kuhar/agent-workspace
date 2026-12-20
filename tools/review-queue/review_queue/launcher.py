@@ -5,12 +5,16 @@ import json
 import os
 import re
 import signal
+import stat
 import sys
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryFile
 
+from .job_supervisor import TIMEOUT_EXIT, UNCLEAN_EXIT
 from .models import ProjectConfig
 from .phases import PhaseChange, PhaseStack
 from .util import process_start_ticks
@@ -18,6 +22,63 @@ from .util import process_start_ticks
 
 class LauncherError(RuntimeError):
     pass
+
+
+class LauncherTimeout(LauncherError):
+    pass
+
+
+async def _kill_supervisor(process: asyncio.subprocess.Process) -> None:
+    with suppress(ProcessLookupError):
+        process.kill()
+    with suppress(TimeoutError):
+        await asyncio.wait_for(process.wait(), timeout=2)
+
+
+async def capture_command(
+    *command: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float = 60,
+) -> tuple[int, bytes, bytes]:
+    with TemporaryFile() as stdout, TemporaryFile() as stderr:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "review_queue.job_supervisor",
+            "--grace-seconds",
+            "1",
+            "--completion-grace-seconds",
+            "0",
+            "--timeout-seconds",
+            str(timeout),
+            "--",
+            *command,
+            cwd=cwd,
+            env=env,
+            stdout=stdout,
+            stderr=stderr,
+        )
+        try:
+            code = await asyncio.wait_for(process.wait(), timeout=timeout + 8)
+        except TimeoutError as error:
+            await _kill_supervisor(process)
+            raise LauncherError(f"command supervisor did not exit: {' '.join(command)}") from error
+        except asyncio.CancelledError:
+            with suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=8)
+            except TimeoutError:
+                await _kill_supervisor(process)
+            raise
+        if code == TIMEOUT_EXIT:
+            raise LauncherTimeout(f"command timed out: {' '.join(command)}")
+        if code == UNCLEAN_EXIT:
+            raise LauncherError(f"command descendants could not be stopped: {' '.join(command)}")
+        stdout.seek(0)
+        stderr.seek(0)
+        return code, stdout.read(), stderr.read()
 
 
 def failure_details(
@@ -33,6 +94,9 @@ def failure_details(
     phase: str = "",
 ) -> tuple[str, str]:
     """Read an optional failure result, falling back to bounded launcher output."""
+    if exit_code in {TIMEOUT_EXIT, UNCLEAN_EXIT}:
+        reason = "launcher timed out" if exit_code == TIMEOUT_EXIT else "launcher could not stop"
+        return "failed", f"{phase or operation}: {reason}; see job log"
     try:
         payload = json.loads(result_path.read_text())
     except (OSError, ValueError):
@@ -92,42 +156,26 @@ class Protocol:
 
 
 class LauncherClient:
-    def __init__(self, *, grace_seconds: int = 30):
-        self.grace_seconds = grace_seconds
-        self.processes: dict[int, asyncio.subprocess.Process] = {}
-
-    async def _capture(
+    def __init__(
         self,
-        *command: str,
-        cwd: Path | None = None,
-        env: dict[str, str] | None = None,
-        timeout: float = 60,
-    ) -> tuple[int, str, str]:
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=cwd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except TimeoutError as error:
-            process.kill()
-            await process.wait()
-            raise LauncherError(f"command timed out: {' '.join(command)}") from error
-        return (
-            int(process.returncode),
-            stdout.decode(errors="replace"),
-            stderr.decode(errors="replace"),
-        )
+        *,
+        grace_seconds: float = 30,
+        prepare_timeout: float = 1800,
+        run_timeout: float = 21600,
+    ):
+        self.grace_seconds = grace_seconds
+        self.operation_timeouts = {"prepare": prepare_timeout, "run": run_timeout}
+        self.processes: dict[int, asyncio.subprocess.Process] = {}
+        self._cancel_deadlines: dict[int, float] = {}
 
     async def protocol(self, project: ProjectConfig) -> Protocol:
-        code, stdout, stderr = await self._capture(
+        code, stdout, stderr = await capture_command(
             str(project.launcher), "queue", "protocol", timeout=15
         )
         if code:
-            raise LauncherError(stderr.strip() or f"protocol probe exited {code}")
+            raise LauncherError(
+                stderr.decode(errors="replace").strip() or f"protocol probe exited {code}"
+            )
         try:
             payload = json.loads(stdout)
             protocol = Protocol(
@@ -135,7 +183,7 @@ class LauncherClient:
                 repository=str(payload["repository"]),
                 operations=frozenset(str(value) for value in payload["operations"]),
             )
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError) as error:
             raise LauncherError(f"invalid launcher protocol: {error}") from error
         required = {"prepare", "run", "cleanup-check", "cleanup"}
         if protocol.version != 1 or protocol.repository != project.repo:
@@ -164,37 +212,61 @@ class LauncherClient:
         phases = PhaseStack()
         if on_phase:
             on_phase(PhaseChange())
+        timeout = self.operation_timeouts[operation]
         command = [
             sys.executable,
             "-m",
             "review_queue.job_supervisor",
             "--grace-seconds",
             str(self.grace_seconds),
+            "--timeout-seconds",
+            str(timeout),
             "--",
             str(project.launcher),
             "queue",
             operation,
             pr_url,
         ]
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=cwd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-        )
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("ab") as log:
+            start_offset = os.fstat(log.fileno()).st_size
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=cwd,
+                env=env,
+                stdout=log,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+            )
         self.processes[job_id] = process
+        supervisor_deadline = time.monotonic() + timeout + self.grace_seconds + 12
         try:
             on_started(process.pid, process_start_ticks(process.pid))
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            with log_path.open("ab") as log:
-                assert process.stdout is not None
+            with log_path.open("rb", buffering=0) as log:
+                if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+                    raise OSError(f"launcher log must be a regular file: {log_path}")
+                log.seek(start_offset)
                 pending: bytes | None = b""
-                while chunk := await process.stdout.read(65536):
+                final_offset = None
+                while True:
+                    deadline = min(
+                        supervisor_deadline, self._cancel_deadlines.get(job_id, float("inf"))
+                    )
+                    if process.returncode is None and time.monotonic() >= deadline:
+                        await _kill_supervisor(process)
+                        return UNCLEAN_EXIT
                     offset = log.tell()
-                    log.write(chunk)
-                    log.flush()
+                    if process.returncode is not None and final_offset is None:
+                        final_offset = os.fstat(log.fileno()).st_size
+                    remaining = 65536 if final_offset is None else min(65536, final_offset - offset)
+                    if remaining <= 0:
+                        break
+                    chunk = log.read(remaining)
+                    if not chunk:
+                        if final_offset is not None:
+                            break
+                        await asyncio.sleep(0.05)
+                        continue
                     parts = chunk.split(b"\n")
                     for index, part in enumerate(parts):
                         complete = index < len(parts) - 1
@@ -211,6 +283,7 @@ class LauncherClient:
                                 if change is not None and on_phase:
                                     on_phase(change)
                             pending = b""
+                    await asyncio.sleep(0)
                 if pending:
                     change = phases.consume(pending.decode(errors="replace"), log_offset=log.tell())
                     if change is not None and on_phase:
@@ -221,6 +294,7 @@ class LauncherClient:
             raise
         finally:
             self.processes.pop(job_id, None)
+            self._cancel_deadlines.pop(job_id, None)
 
     async def _terminate(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
@@ -228,16 +302,14 @@ class LauncherClient:
         with suppress(ProcessLookupError):
             process.send_signal(signal.SIGTERM)
         try:
-            await asyncio.wait_for(process.wait(), timeout=self.grace_seconds + 5)
+            await asyncio.wait_for(process.wait(), timeout=self.grace_seconds + 7)
         except TimeoutError:
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await _kill_supervisor(process)
 
     async def cleanup_check(
         self, project: ProjectConfig, *, cwd: Path, env: dict[str, str]
     ) -> dict[str, object]:
-        code, stdout, stderr = await self._capture(
+        code, stdout, stderr = await capture_command(
             str(project.launcher),
             "queue",
             "cleanup",
@@ -247,17 +319,18 @@ class LauncherClient:
             timeout=120,
         )
         if code:
-            raise LauncherError(stderr.strip() or stdout.strip() or f"cleanup check exited {code}")
+            detail = (stderr.strip() or stdout.strip()).decode(errors="replace")
+            raise LauncherError(detail or f"cleanup check exited {code}")
         try:
             payload = json.loads(stdout)
-        except json.JSONDecodeError as error:
+        except ValueError as error:
             raise LauncherError(f"invalid cleanup check JSON: {error}") from error
         if not isinstance(payload, dict) or not isinstance(payload.get("safe"), bool):
             raise LauncherError("cleanup check did not return a boolean safe field")
         return payload
 
     async def cleanup(self, project: ProjectConfig, *, cwd: Path, env: dict[str, str]) -> None:
-        code, stdout, stderr = await self._capture(
+        code, stdout, stderr = await capture_command(
             str(project.launcher),
             "queue",
             "cleanup",
@@ -266,13 +339,16 @@ class LauncherClient:
             timeout=600,
         )
         if code:
-            raise LauncherError(stderr.strip() or stdout.strip() or f"cleanup exited {code}")
+            detail = (stderr.strip() or stdout.strip()).decode(errors="replace")
+            raise LauncherError(detail or f"cleanup exited {code}")
 
     def cancel(self, job_id: int) -> bool:
         process = self.processes.get(job_id)
         if process is None or process.returncode is not None:
             return False
-        process.send_signal(signal.SIGTERM)
+        self._cancel_deadlines.setdefault(job_id, time.monotonic() + self.grace_seconds + 7)
+        with suppress(ProcessLookupError):
+            process.send_signal(signal.SIGTERM)
         return True
 
     async def shutdown(self) -> None:

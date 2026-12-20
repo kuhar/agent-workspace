@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 import hashlib
+import logging
 from pathlib import Path
 import re
 import subprocess
@@ -21,6 +22,7 @@ from . import gh, models, session as sess, store
 
 
 DEFAULT_DIFF_CONTEXT = 3
+log = logging.getLogger(__name__)
 
 
 _SINGLE_INLINE_NEUTRAL_TEMPLATES = (
@@ -68,7 +70,7 @@ class ReviewAnchorIndex:
     error: str | None = None
 
     def can_anchor(self, c: models.Comment) -> bool:
-        if self.error is not None:
+        if self.error is not None and not self.lines_by_path:
             return True
         if c.file == sess.GLOBAL_FILE:
             return True
@@ -140,6 +142,7 @@ def build_review_anchor_index(
     topic_ref: str,
     *,
     context: int = DEFAULT_DIFF_CONTEXT,
+    github: models.GitHubPR | None = None,
 ) -> ReviewAnchorIndex:
     """Build the GitHub-style new-side review-anchor line set.
 
@@ -147,7 +150,8 @@ def build_review_anchor_index(
     local comments anywhere in a changed file. GitHub review comments are more
     restrictive: anchors must land on new-side lines that appear in the review
     diff hunk. Use a normal unified diff here so planning catches those anchors
-    before the create-review API rejects the batch.
+    before the create-review API rejects the batch. For GitHub sessions, also
+    exclude files whose patches GitHub omits, such as oversized text diffs.
     """
     result = subprocess.run(
         [
@@ -198,6 +202,21 @@ def build_review_anchor_index(
             lines_by_path[current_path].add(new_ln)
             new_ln += 1
 
+    if github is not None:
+        try:
+            files = gh.fetch_pr_files(github.repo, github.number)
+        except gh.GhError as exc:
+            return ReviewAnchorIndex(
+                lines_by_path,
+                error=f"GitHub patch availability could not be checked: {exc}",
+            )
+        # GitHub can omit large or binary patches even when a local diff has
+        # reviewable lines. One such inline anchor rejects the entire review.
+        available = {f["filename"] for f in files if f.get("patch")}
+        lines_by_path = {
+            path: lines if path in available else set()
+            for path, lines in lines_by_path.items()
+        }
     return ReviewAnchorIndex(lines_by_path)
 
 
@@ -610,6 +629,11 @@ def execute_push(
                 comments=inline_payloads or None,
             )
         except gh.GhError as e:
+            log.warning(
+                "GitHub review push failed for %s#%s (%s): %s",
+                ghpr.repo, ghpr.number,
+                ", ".join(c.id for c in plan.new_top), e,
+            )
             for c in plan.new_top:
                 result.items.append(PushItemResult(
                     id=c.id, action="new", error=str(e),

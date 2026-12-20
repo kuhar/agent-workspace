@@ -24,6 +24,17 @@ from peanut_review.web import render
 
 # ---------------- fixtures ----------------
 
+@pytest.fixture(autouse=True)
+def github_file_patches(monkeypatch):
+    # HTTP tests use local Git fixtures and must not query a real GitHub PR.
+    def fetch(*_):
+        return [
+            {"filename": name, "patch": "available"}
+            for name in ("foo.py", "long.py")
+        ]
+    monkeypatch.setattr(web_app.gh_push.gh, "fetch_pr_files", fetch)
+
+
 def _git(cwd: str | Path, *args: str) -> str:
     r = subprocess.run(
         ["git", "-C", str(cwd), *args],
@@ -1350,6 +1361,31 @@ def test_server_gh_preview_marks_unreviewable_anchor_for_global_promotion(
         assert item["body"].startswith("Original anchor: `long.py:5`")
         assert reply_item["parent_promoted_to_global"] is True
         assert reply_item["orphaned"] is True
+    finally:
+        srv.shutdown()
+
+
+def test_server_gh_preview_promotes_file_without_github_patch(session_dir, monkeypatch):
+    _mark_github_backed(session_dir)
+    comment = Comment(author="jakub", file="foo.py", line=2, body="finding")
+    store.append_comment(session_dir, comment)
+    monkeypatch.setattr(
+        web_app.gh_push.gh, "fetch_pr_files",
+        lambda *_: [{"filename": "foo.py"}],
+    )
+    srv, session_id, port = _start_server(session_dir)
+    try:
+        code, raw = _get(f"http://127.0.0.1:{port}/{session_id}/api/gh/preview")
+        assert code == 200
+        data = json.loads(raw)
+        assert data["promoted"] == 1
+        [item] = data["new_top"]
+        assert item["id"] == comment.id
+        assert item["ref"] == "global"
+        assert item["original_ref"] == "foo.py:2"
+        assert item["body"] == "Original anchor: `foo.py:2`\n\nfinding"
+        [stored] = store.read_all_comments(session_dir)
+        assert stored.external_id is None
     finally:
         srv.shutdown()
 

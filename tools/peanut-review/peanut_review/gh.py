@@ -233,6 +233,12 @@ def fetch_pr_info(repo: str, number: int) -> PRInfo:
     )
 
 
+def fetch_pr_files(repo: str, number: int) -> list[dict]:
+    """Changed files and available patches, including every API page."""
+    raw = _api(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
+    return _parse_paginated(raw)
+
+
 def fetch_review_comments(repo: str, number: int) -> list[dict]:
     """Inline (line-anchored) review comments. Paginated."""
     raw = _api(f"repos/{repo}/pulls/{number}/comments", paginate=True)

@@ -865,6 +865,7 @@ def cmd_gh_push(args: argparse.Namespace) -> int:
     comments = store.read_all_comments(session_dir)
     anchor_index = _gh_push.build_review_anchor_index(
         sess.review_repo_path(s), s.base_ref, s.topic_ref,
+        github=ghpr,
     )
     plan = _gh_push.plan_push(comments, anchor_index=anchor_index)
 
@@ -881,7 +882,7 @@ def cmd_gh_push(args: argparse.Namespace) -> int:
     if args.dry_run:
         if plan.anchor_validation_error:
             print(
-                "[dry-run] anchor validation skipped: "
+                "[dry-run] anchor validation incomplete: "
                 f"{plan.anchor_validation_error}"
             )
         for c in plan.new_top:

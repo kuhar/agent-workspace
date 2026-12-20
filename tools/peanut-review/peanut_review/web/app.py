@@ -855,6 +855,7 @@ class _Handler(BaseHTTPRequestHandler):
         comments = store.read_all_comments(session_dir)
         anchor_index = gh_push.build_review_anchor_index(
             review_repo_path(s), s.base_ref, s.topic_ref,
+            github=s.github,
         )
         plan = gh_push.plan_push(comments, anchor_index=anchor_index)
         by_id = {c.id: c for c in comments}
@@ -987,6 +988,7 @@ class _Handler(BaseHTTPRequestHandler):
         comments = store.read_all_comments(session_dir)
         anchor_index = gh_push.build_review_anchor_index(
             review_repo_path(s), s.base_ref, s.topic_ref,
+            github=s.github,
         )
         plan = gh_push.plan_push(comments, anchor_index=anchor_index)
         try:

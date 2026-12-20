@@ -1110,7 +1110,11 @@ def test_gh_push_promotes_unreviewable_anchor_to_global(gh_shim, tmp_path):
         author="vera", file="src/x.py", line=1, body="far from the hunk",
     ))
 
-    gh_shim.set_fixtures([_review_post_fixture(300)])
+    gh_shim.set_fixtures([
+        _review_post_fixture(300),
+        {"match": ["api", "repos/acme/foo/pulls/42/files?per_page=100"],
+         "stdout": json.dumps([{"filename": "src/x.py", "patch": "available"}])},
+    ])
 
     out = io.StringIO()
     with redirect_stdout(out):
@@ -1118,7 +1122,7 @@ def test_gh_push_promotes_unreviewable_anchor_to_global(gh_shim, tmp_path):
     assert rc == 0
     assert "promoted 1 to global" in out.getvalue()
 
-    [call] = gh_shim.calls()
+    [call] = [c for c in gh_shim.calls() if "POST" in c["argv"]]
     payload = json.loads(call["stdin"])
     assert payload == {
         "event": "COMMENT",
@@ -1131,6 +1135,95 @@ def test_gh_push_promotes_unreviewable_anchor_to_global(gh_shim, tmp_path):
     assert stored.external_source == "github-review"
     assert stored.external_id == "300"
     assert stored.external_synced_body == payload["body"]
+
+
+@pytest.mark.parametrize("patch_data", [{}, {"patch": None}, {"patch": ""}])
+def test_gh_push_promotes_anchor_when_github_omits_patch(gh_shim, tmp_path, patch_data):
+    sd = _make_gh_git_session(tmp_path)
+    comment = models.Comment(
+        author="vera", file="src/x.py", line=40, body="finding on changed line",
+    )
+    store.append_comment(sd, comment)
+    gh_shim.set_fixtures([
+        {"match": ["api", "repos/acme/foo/pulls/42/files?per_page=100"],
+         "stdout": json.dumps([{"filename": "src/x.py", **patch_data}])},
+        _review_post_fixture(300),
+    ])
+
+    assert main(["--session", sd, "gh-push", "--dry-run"]) == 0
+    [stored] = store.read_all_comments(sd)
+    assert stored.external_id is None
+    assert stored.file == "src/x.py"
+    assert not any("POST" in call["argv"] for call in gh_shim.calls())
+
+    assert main(["--session", sd, "gh-push"]) == 0
+    [call] = [c for c in gh_shim.calls() if "POST" in c["argv"]]
+    assert json.loads(call["stdin"]) == {
+        "event": "COMMENT",
+        "body": "Original anchor: `src/x.py:40`\n\nfinding on changed line",
+    }
+    [stored] = store.read_all_comments(sd)
+    assert stored.id == comment.id
+    assert stored.external_id == "300"
+
+
+def test_github_patch_check_preserves_local_hunk_validation(gh_shim, tmp_path):
+    sd = _make_gh_git_session(tmp_path)
+    session = sess.load_session(sd)
+    gh_shim.set_fixtures([
+        {"match": ["api", "repos/acme/foo/pulls/42/files?per_page=100"],
+         "stdout": json.dumps([{"filename": "src/x.py", "patch": "available"}])},
+    ])
+    index = gh_push.build_review_anchor_index(
+        session.workspace, session.base_ref, session.topic_ref, github=session.github,
+    )
+    assert index.can_anchor(models.Comment(author="vera", file="src/x.py", line=40, body="ok"))
+    assert not index.can_anchor(models.Comment(author="vera", file="src/x.py", line=1, body="outside"))
+    [call] = gh_shim.calls()
+    assert "--paginate" in call["argv"]
+
+
+def test_fetch_pr_files_includes_later_pages(gh_shim):
+    gh_shim.set_fixtures([
+        {"match": ["api", "repos/acme/foo/pulls/42/files?per_page=100"],
+         "stdout": '[{"filename":"first","patch":"available"}][{"filename":"large"}]'},
+    ])
+    assert gh.fetch_pr_files("acme/foo", 42) == [
+        {"filename": "first", "patch": "available"}, {"filename": "large"},
+    ]
+
+
+def test_patch_lookup_failure_retains_local_anchor_validation(gh_shim, tmp_path):
+    sd = _make_gh_git_session(tmp_path)
+    session = sess.load_session(sd)
+    gh_shim.set_fixtures([
+        {"match": ["api", "repos/acme/foo/pulls/42/files?per_page=100"],
+         "rc": 1, "stderr": "GitHub unavailable"},
+    ])
+    index = gh_push.build_review_anchor_index(
+        session.workspace, session.base_ref, session.topic_ref, github=session.github,
+    )
+    assert "GitHub unavailable" in index.error
+    assert index.can_anchor(models.Comment(author="vera", file="src/x.py", line=40, body="ok"))
+    assert not index.can_anchor(models.Comment(author="vera", file="src/x.py", line=1, body="outside"))
+
+
+def test_rejected_review_is_logged_and_comments_remain_pending(gh_shim, tmp_path, caplog):
+    sd = _make_gh_session(tmp_path)
+    comment = models.Comment(author="vera", file="src/x.py", line=7, body="finding")
+    store.append_comment(sd, comment)
+    gh_shim.set_fixtures([
+        {"match": ["api", "repos/acme/foo/pulls/42/reviews", "-X", "POST"],
+         "rc": 1, "stderr": "Validation Failed (HTTP 422)",
+         "stdout": json.dumps({"errors": [{"field": "line", "code": "invalid"}]})},
+    ])
+    assert main(["--session", sd, "gh-push"]) == 1
+    assert "acme/foo#42" in caplog.text
+    assert comment.id in caplog.text
+    assert '"field":"line"' in caplog.text
+    [stored] = store.read_all_comments(sd)
+    assert stored.external_id is None
+    assert not stored.deleted
 
 
 def test_gh_push_global_approval_posts_pr_review(gh_shim, tmp_path):

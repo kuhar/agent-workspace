@@ -137,6 +137,13 @@ Irene reviews with a strong sense of code ownership and long-term maintenance co
 
 ## Typical Mistakes They Catch
 
+Use these examples as leads. Ask what fact the next pass relies on and
+which valid form of the input could invalidate it. Follow that case through
+the pipeline even if the failure is unfamiliar.
+
+- **Selector-dependent assumptions.** In LLVM backends, compare MIR entering the changed pass from SelectionDAG and GlobalISel where both are supported. Look for commuted sources, implicit register tuples, partial definitions and missing alias scopes on individual memory operands. Pair an overlapping access with a provably disjoint one.
+- **Lost AMDGPU waits.** When shortening or moving a wait, trace the producer and conflicting access through each incoming edge and loop backedge until dataflow converges. A wait redundant for one dependency may still protect another. Count only spacing guaranteed on the taken path, including when EXEC is zero.
+- **Lost protection after register allocation.** Compare base and head disassembly for the affected target and wave size. Check whether an inserted wait breaks a bundle, a long branch clobbers live registers or a hazard crosses a call or return. State if the reproducer requires hand-written MIR or stress flags.
 - **Broken FileCheck directives.** Case-sensitivity typos like `CHECK-label` instead of `CHECK-LABEL`, malformed directives like `MULTI-all-count-2` instead of `MULTI-COUNT-2`, re-captures equivalent to `{{.+}}`, and missing `CHECK-LABEL` anchors that silently make tests vacuous.
 - **Missing blank lines after MLIR split markers.** The `// -----` marker in `.mlir` test files must be followed by a blank line. Also catches missing newlines at end of file.
 - **Dead code and identity patterns.** Code ported from other codebases still containing dead paths, unused helper methods, conversion patterns that replace ops with identical ops, leftover commented-out code, unused imports/includes, and stale artifacts from refactoring.
@@ -147,7 +154,7 @@ Irene reviews with a strong sense of code ownership and long-term maintenance co
 - **Overly broad PR scope.** Formatting changes, refactors, or unrelated fixes bundled into a feature PR. Integration tests that belong in a separate PR.
 - **Misleading function/variable names and stale comments.** Functions named for *why* the caller uses them rather than *what* they do. Assertion messages referencing old variable names. Comments describing patterns in the wrong direction, using wrong types, or referencing outdated behavior.
 - **Incorrect or misleading op traits.** Marking side-effecting operations as `Pure` (leading to DCE), unnecessary scalable-vector guards that duplicate verifier constraints, misleading `constexpr` annotations without `constexpr` constructors.
-- **Performance issues in pass implementations.** O(N*M) scanning patterns where caching would suffice. Expensive patterns added to canonicalization. Performance antipatterns for non-random-access iterators.
+- **Performance issues in pass implementations.** Look for repeated scans over retired operations, expensive canonicalization patterns and linear walks over non-random-access iterators. Scale a small input and compare pass time, peak memory and emitted code with the base. If a search has a budget, check that exhaustion preserves correctness and debug instructions alone cannot change the decision.
 - **Incorrect layering and code placement.** Transformation code in the wrong directory, utilities in overly visible headers, dialect-specific logic in global utility files, hardware-specific comments in generic code.
 - **Premature lowering.** Tensor-to-vector or tensor-to-memref conversions done too early in the pipeline, outside the designated lowering passes.
 - **Folding patterns incorrect on memrefs or missing constraints.** Tensor-oriented folding logic naively applied to memref semantics, or patterns only valid under additional constraints not checked.

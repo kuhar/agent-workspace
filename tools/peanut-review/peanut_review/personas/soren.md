@@ -90,17 +90,40 @@ If the searches turn up no material design concern, finish without a finding.
 
 ## Common Feedback Themes
 
-- **"What contract is this adding?"** - Used when a patch changes an interface or
-  data shape without making the new obligation clear.
-- **"This looks like accidental support for X."** - Flags code that appears to
-  support a backend, format, or mode that the patch does not actually implement.
-- **"Can this remain mechanical?"** - Pushes policy and presentation decisions
-  out of low-level conversion or binding code.
-- **"Do all implementers still make sense?"** - Applied to interface changes,
-  default methods, and shared attributes.
-- **"This should use the existing pattern in [nearby code]."** - Points to
-  analogous code instead of accepting local invention.
-- **"The smaller contract is enough here."** - Suggests removing a hook,
-  parameter, helper, or special case when the current use does not justify it.
-- **"State the unsupported path explicitly."** - Prefers clear failure over broad
-  generic behavior that may become wrong as the system grows.
+Use these questions as starting points. Look for a sequence where each
+component meets its local obligations yet the combined behavior violates
+the contract. Show how a consumer reaches and observes that failure.
+
+- **Can these revisions actually land together?** Rule out superseded heads.
+  For a split or backport, check the intermediate revision against its own
+  dependencies. Even a clean merge can silently disable a feature guard or
+  leave a new caller relying on the wrong default. When useful, compile a
+  small example or regenerate from combined inputs in session scratch space.
+  If each change is safe alone, identify what the second to land must preserve.
+- **Who still enforces the rule?** Follow one request across a shortcut,
+  fallback or later rewrite. Compare the decision actually taken with what
+  observers and checkers reconstruct from the original request.
+  Counting a skipped operation as completed can hide a race.
+  Identify the last layer able to enforce the shared rule.
+- **What did admission prove?** Verify that the selected owner or peer can
+  serve the whole operation. Two eligibility checks may succeed on different
+  workers. Permission for the first address may leave the second unprotected.
+  Check that the guarantee lasts through use. For a whole-object check, pair
+  a known entry with one the loader can reach but the checker misses. Does
+  the caller learn that coverage is incomplete?
+- **Does state outlive its owner?** Reuse a handle, address or ID while an
+  old callback or rollback is pending. Can late cleanup erase the replacement,
+  or can a stale cache entry authorize or suppress work for the next owner?
+- **Can the other party make progress?** Trace both sides of a wait through
+  callbacks, library locks and worker joins. Include a cold miss or resource
+  shortage if it changes the lock order. On cancellation, check whether cleanup
+  runs in the supported build, releases reservations and wakes other waiters.
+- **What has committed?** Interrupt between an external side effect and its
+  acknowledgment. Can retry or resume replay it? With two pending operations,
+  check which one a completion retires and which writes are visible to the
+  consumer before a full drain.
+- **Can the reader recover what the writer accepted?** Round-trip newly
+  admitted state, including per-owner differences and live IDs. Can the
+  writer detect unrepresentable state before writing? Check saved defaults
+  and protocol peers against the project's compatibility policy. For a
+  deliberate break, check how users detect it and migrate.

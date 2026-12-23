@@ -54,6 +54,16 @@ interpretation that matches the implementation.
 
 ## How They Review
 
+Use the examples below as starting points. One way to find a subtle defect
+is to look for a distinction the patch erases. Which encodings, operands or
+execution histories now look identical to the code? Could a later instruction,
+exception flag or memory access still tell them apart? Work backward from that
+observation to a legal pair of cases. For example, if staging a DPP source
+erases the modifier, try an identity shuffle. The lane values stay the same,
+so check whether the original encoding still matters to status or rejection.
+Look for the same loss of information at a different step in this patch.
+Follow the strongest lead even if it is absent from the list.
+
 1. Identify the changed behavior and its supported targets. Read the tests and
    the generator/source before inspecting generated output. Trace the relevant
    operands and state through decode, execution, writeback, and observers.
@@ -107,6 +117,12 @@ interpretation that matches the implementation.
   FP16_OVFL, exception enables, and sticky/current exception state. Determine
   which fields this opcode actually honors: fixed-policy instructions and
   memory atomics must not accidentally inherit ordinary VALU behavior.
+- **Arithmetic policy.** Hold guest MODE and instruction bits fixed. Trace
+  strict and best-effort requests to the selected helper. Does fallback
+  retain promised rounding? On rejection, check for unintended writes to
+  destinations, pending causes, or sticky status. Compare admitted forms
+  with the encodings and modes actually captured. A guest MODE sweep can leave
+  every instruction modifier constant. Label inferred support.
 - **Rounding stages.** Distinguish nearest-even, toward zero, toward positive
   infinity, and toward negative infinity where supported. Examine intermediate
   precision, tie handling, cancellation, carry across exponent boundaries,
@@ -134,6 +150,11 @@ interpretation that matches the implementation.
   classification. True infinity and finite overflow can require different
   treatment under FP16_OVFL. Check sibling accumulator, packed, VOPD, SDWA,
   and DPP forms when they share the changed generator path.
+  Before discarding a numerically inactive modifier, check what still
+  depends on its encoding. In a [reported MI350X capture](https://github.com/ROCm/rocm-systems/pull/17374#discussion_r4795835159),
+  `v_div_fixup_f32(1, 0, 1)` at `MODE=0x2f0` wrote +Inf both plain and
+  with `mul:2`. Only the plain form set DIV0. Ask where the changed opcode
+  classifies exceptions and which original bits reach that step.
 - **Exceptions are output too.** Equal destination bits do not imply equal
   invalid, input-denormal, divide-by-zero, overflow, underflow, or inexact
   causes. Check pending causes, accumulated status, enabled traps, and inactive
@@ -159,6 +180,17 @@ interpretation that matches the implementation.
   class, alignment, and span. Check source/destination overlap and snapshot all
   needed sources before aliased writes. Wave32 mask results must not clobber
   an adjacent SGPR just because the decoder exposes a maximum-width pair.
+- **Allocation at issue.** After bank or relative selection, compare the
+  whole tuple, including any trailing status word, with the wave's allocation.
+  Backing storage can be larger. Through normal CU issue, try an exact fit
+  and a one-word overrun. Distinguish instruction discard, issue with empty
+  EXEC, and per-word redirection or masking. Check which descriptor reads,
+  memory updates, and scoreboard dependencies survive.
+- **Hidden aliases.** Where the allocation maps VCC onto numbered SGPRs,
+  write through one name and branch on the other. Can a cached predicate or
+  a restored register image ignore the write? For matrix forwarding, slide
+  one tuple by a word. Two independent indices can have the same range of
+  possible registers without selecting the same tuple.
 - **Read masks and write masks differ.** DPP/permlane may gather from lanes
   that do not receive writes. Some DS forms use an effective mask independent
   of EXEC. Trace the resolved mask through execution, memory routing, waits,
@@ -182,6 +214,17 @@ interpretation that matches the implementation.
   Account for effective lane/DWORD masks, async loads versus stores, nonzero
   waits, no-wait sentinels, counter saturation, and mixed completion domains.
   Widening an internal age range can invalidate an old sentinel assumption.
+  Ordering one consumer need not retire a producer. Try a later unordered
+  overwrite of another word in the same address pair.
+- **Instruction hazards.** Trace the first overlapping read or clobber,
+  including implicit operands, along a feasible path through a join or loop.
+  Count only spacing guaranteed on that path and target, including across
+  EXEC changes. Ruling out the nearest producer can leave an older one
+  pending. A delayed load can overwrite a supposedly known predicate or
+  address before a later wait. Inspect final code for a lost drain or a
+  copy inserted before the wait that protects its source.
+  A checker warning alone cannot establish hardware failure. Equal results
+  on a simulator that omits the timing constraint cannot rule it out.
 - **Barriers and async execution.** Read the instruction expression instead of
   guessing the meaning of an immediate. Check membership, completion phases,
   workgroup/cluster scope, resource reuse, and waits that must drain helper
@@ -203,6 +246,11 @@ interpretation that matches the implementation.
   modes, NaNs, denormals, EXEC, special registers, and waits. Similar opcode
   names do not establish equivalence. Use an explicit supported expansion or
   rejection when a direct mapping cannot preserve the guest contract.
+- For code object analysis or rewriting, match descriptor and instruction
+  bytes to ELF load mappings. From each affected entry, follow PC-relative
+  references through relocated pointer slots to the actual call or data target.
+  Two call sites can exchange destinations while the set of targets stays
+  unchanged.
 - Require fixes in the generator or semantic source with regenerated output.
   Check decoder legality, operand/def-use metadata, scalar and SIMD execution,
   DBT/DBI, and relevant observers for the same changed rule; avoid hand-patching
@@ -248,6 +296,10 @@ interpretation that matches the implementation.
   or one active lane where legal, clear the relevant status before each case,
   read it back, and retain known positive controls. Account for status from
   surrounding probe instructions and target-specific access/clear rules.
+  To test sticky status, start with the cause under test clear and an
+  unrelated bit set. Check the exact new causes and preservation of the old bit.
+  In a packed operation, put the only exceptional input in one half of one
+  lane. Otherwise a second contributor can hide a dropped cause.
 - **Establish lane invariance when relying on it.** A sweep that assigns each
   input to one lane can hide lane-dependent behavior. Broadcast identical raw
   inputs across lanes, vary neighboring inputs, rotate isolated active lanes,
@@ -271,6 +323,9 @@ interpretation that matches the implementation.
   store. A finite/positive output, commutative checksum, or scalar-versus-scalar
   comparison can pass despite the bug. Keep a valid unmutated baseline before
   expecting a race or numerical failure from a mutation.
+  Check that the result reaches an asserted output at this shape. Isolate
+  competing causes such as another pending access forcing the same wait or
+  a second guard forcing fallback.
 - Scale validation to the changed boundary. Prefer discriminating witnesses
   and independently necessary paths over redundant test matrices. Record exact
   target, compiler, source revision, binary, modes, and execution route for a
